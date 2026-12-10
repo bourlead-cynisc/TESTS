@@ -33,7 +33,7 @@ final class Store extends SQLiteOpenHelper {
     long goal(LocalDate day,long fallback){
         try(Cursor c=getReadableDatabase().rawQuery("SELECT cents FROM goals WHERE day=?",new String[]{day.toString()})){return c.moveToFirst()?c.getLong(0):fallback;}
     }
-    void goal(LocalDate day,long cents){
+    void setGoal(LocalDate day,long cents){
         ContentValues v=new ContentValues();v.put("day",day.toString());v.put("cents",cents);getWritableDatabase().insertWithOnConflict("goals",null,v,SQLiteDatabase.CONFLICT_REPLACE);
     }
     List<String[]> days(LocalDate a,LocalDate b){
