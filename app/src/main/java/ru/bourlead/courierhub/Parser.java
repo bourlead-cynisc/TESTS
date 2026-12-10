@@ -85,7 +85,11 @@ final class Parser {
     static final Pattern RUS_DATE=Pattern.compile("^(?:[а-яё]+,?\\s+)?(\\d{1,2})\\s+([а-яё]+)(?:\\s+(\\d{4})(?:\\s*г\\.?)?)?$",Pattern.CASE_INSENSITIVE|Pattern.UNICODE_CASE);
     static final String[] MONTHS={"января","февраля","марта","апреля","мая","июня","июля","августа","сентября","октября","ноября","декабря"};
     static LocalDate reportDate(String s,LocalDate today){
+        s=clean(s).replaceAll("[,.;]+$","").trim();
         LocalDate n=date(s,today);if(n!=null)return n;
+        String lower=s.toLowerCase(Locale.ROOT);
+        if(lower.startsWith("сегодня,")||lower.startsWith("вчера,")){LocalDate explicit=reportDate(s.substring(s.indexOf(',')+1).trim(),today);LocalDate rel=lower.startsWith("сегодня,")?today:today.minusDays(1);return explicit!=null&&explicit.equals(rel)?explicit:null;}
+        if(lower.startsWith("за "))return reportDate(s.substring(3),today);
         Matcher m=RUS_DATE.matcher(clean(s).toLowerCase(Locale.ROOT));if(!m.matches())return null;
         int month=Arrays.asList(MONTHS).indexOf(m.group(2))+1;if(month==0)return null;
         try{
@@ -104,6 +108,7 @@ final class Parser {
             String prefix=clean(x.substring(0,mm.start()));
             LocalDate d=reportDate(prefix,today);
             if(d==null&&prefix.isEmpty()&&i>0)d=reportDate(lines.get(i-1),today);
+            if(d==null&&prefix.isEmpty()&&i>1){String middle=clean(lines.get(i-1));if(middle.equalsIgnoreCase("Итого")||middle.equalsIgnoreCase("Заработано")||middle.equalsIgnoreCase("Всего"))d=reportDate(lines.get(i-2),today);}
             return d==null?null:new Entry("daily:"+d,d.toString(),v);
         }
         return null;
