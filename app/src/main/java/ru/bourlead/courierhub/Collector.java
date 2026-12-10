@@ -23,6 +23,7 @@ public final class Collector extends AccessibilityService {
     private boolean calendarOpened=false,observedTarget=false;
     private int rangePhase=0,rangeAttempts=0;
     private boolean rangeDone=false;
+    private Parser.Period activePeriod=null;
     private long rangeStarted=0;
     private int launchRetries=0;
     private LocalDate lastMagDate=null;
@@ -78,7 +79,7 @@ public final class Collector extends AccessibilityService {
         List<String> lines=new ArrayList<>();flatten(root,lines,0);
         LocalDate today=LocalDate.now();Store db=Store.get(this);boolean ok=false;
         Parser.Period period=source.equals(Store.MAG)?Parser.magnitPeriod(lines,today):Parser.wbPeriod(lines,today);
-        if(period!=null){db.savePeriod(source,period);if(period.first.equals(period.last)&&source.equals(Store.MAG))db.save(source,new Parser.Entry("daily:"+period.first,period.first.toString(),period.cents));ok=true;}
+        if(period!=null){db.savePeriod(source,period);if(source.equals(Store.MAG))for(Parser.Entry d:Parser.magnitCompleteDays(lines,period.first,period.last))db.save(source,d);if(period.first.equals(period.last)&&source.equals(Store.MAG))db.save(source,new Parser.Entry("daily:"+period.first,period.first.toString(),period.cents));ok=true;}
         if(source.equals(Store.MAG)){
             Parser.Entry entry=Parser.magnitReport(lines,today);
             if(entry!=null){db.save(source,entry);ok=true;}
@@ -126,7 +127,7 @@ public final class Collector extends AccessibilityService {
         nextLaunch();
     }
     private void nextLaunch(){
-        started=SystemClock.elapsedRealtime();lastAction=0;wanted=last;wbVerified=false;calendarOpened=false;observedTarget=false;lastMagDate=null;launchRetries=0;rangePhase=0;rangeAttempts=0;rangeDone=false;rangeStarted=started;previousPage="";unchanged=0;pages=0;
+        started=SystemClock.elapsedRealtime();lastAction=0;wanted=last;wbVerified=false;calendarOpened=false;observedTarget=false;lastMagDate=null;launchRetries=0;rangePhase=0;rangeAttempts=0;rangeDone=false;activePeriod=null;rangeStarted=started;previousPage="";unchanged=0;pages=0;
         if(!launch(prefs.getString("pkg_"+targets[stage],""))){warnings.add(targets[stage]+": не удалось открыть приложение");next();}
         else prefs.edit().putString("status","Синхронизация: "+(targets[stage].equals(Store.MAG)?"Магнит":"WB")).apply();
     }
@@ -189,11 +190,13 @@ public final class Collector extends AccessibilityService {
         boolean magSheet=mag&&Parser.has(lines,"Выберите период")&&Parser.has(lines,"Задать другой период");
         boolean wbCalendar=!mag&&(Parser.has(lines,"ВЫБЕРИТЕ ДИАПАЗОН ДАТ")||Parser.has(lines,"Выберите диапазон дат"));
         boolean picker=magCalendar||wbCalendar;
-        if(rangeDone&&!mag){historyStep(root,source,now);return;}
+        if(rangeDone&&!mag){lastAction=0;historyStep(root,source,now);return;}
+        if(rangeDone&&mag){scanMagDays(root,lines,now);return;}
         if(!picker&&!magSheet){
             Parser.Period p=mag?Parser.magnitPeriod(lines,today):Parser.wbPeriod(lines,today);
             if(p!=null&&p.matches(first,last)){
                 saveRange(source,p);
+                if(mag&&!first.equals(last)){activePeriod=p;rangeDone=true;started=now;lastAction=0;return;}
                 if(!mag){
                     for(Parser.Entry e:Parser.wbPage(lines,today,known,Parser.has(lines,"История операций"))){known.put(e.id,e.day);saveHistory(source,e);}
                     if(!first.equals(last)&&Parser.has(lines,"История операций")){rangeDone=true;wbVerified=true;started=now;lastAction=0;return;}
@@ -255,6 +258,30 @@ public final class Collector extends AccessibilityService {
             }else if(!clickOrTap(root,"Баланс"))clickOrTap(root,"Профиль");
         }
     }
+
+    private void scanMagDays(AccessibilityNodeInfo root,List<String> lines,long now){
+        if(!Parser.has(lines,"Выбранный период")&&pages==0){warnings.add("Магнит: детализация не открылась");next();return;}
+        for(Parser.Entry e:Parser.magnitCompleteDays(lines,first,last))saveHistory(Store.MAG,e);
+        String signature=String.join("\u001f",lines);
+        if(signature.equals(previousPage))unchanged++;else unchanged=0;
+        previousPage=signature;
+        if(unchanged>=2||pages>=160||now-started>240000){warnings.add("Магнит: итог подтверждён; дневная детализация может быть неполной");next();return;}
+        if(!scrollMag(root,0)){
+            // Only scroll within the verified period report, never tap order cards.
+            if(!Parser.has(lines,"Выбранный период")){warnings.add("Магнит: детализация может быть неполной");next();return;}
+            if(!calendarSwipe(root,false)){warnings.add("Магнит: детализация может быть неполной");next();return;}
+        }
+        pages++;
+    }
+    private static boolean scrollMag(AccessibilityNodeInfo n,int depth){
+        if(n==null||depth>40||!n.isVisibleToUser())return false;
+        for(int i=0;i<n.getChildCount();i++)if(scrollMag(n.getChild(i),depth+1))return true;
+        if(!n.isScrollable())return false;
+        List<String> l=readLines(n);boolean found=false;
+        for(String x:l)if(Parser.SLOT.matcher(x).matches()){found=true;break;}
+        return found&&n.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+    }
+
     private boolean clickOrTap(AccessibilityNodeInfo root,String label){
         if(clickLabel(root,label,0))return true;
         ArrayList<Rect> rs=new ArrayList<>();findRects(root,label,rs,0);
