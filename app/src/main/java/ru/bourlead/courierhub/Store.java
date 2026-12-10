@@ -22,7 +22,7 @@ final class Store extends SQLiteOpenHelper {
     void savePeriod(String source,Parser.Period p){ContentValues v=new ContentValues();v.put("source",source);v.put("first_day",p.first.toString());v.put("last_day",p.last.toString());v.put("cents",p.cents);v.put("updated",System.currentTimeMillis());getWritableDatabase().insertWithOnConflict("periods",null,v,SQLiteDatabase.CONFLICT_REPLACE);}
     Long exact(String source,LocalDate a,LocalDate b){try(Cursor c=getReadableDatabase().rawQuery("SELECT cents FROM periods WHERE source=? AND first_day=? AND last_day=?",new String[]{source,a.toString(),b.toString()})){return c.moveToFirst()?c.getLong(0):null;}}
     long exactTime(String source,LocalDate a,LocalDate b){try(Cursor c=getReadableDatabase().rawQuery("SELECT updated FROM periods WHERE source=? AND first_day=? AND last_day=?",new String[]{source,a.toString(),b.toString()})){return c.moveToFirst()?c.getLong(0):0;}}
-    long total(String source,LocalDate a,LocalDate b){Long v=exact(source,a,b);if(v!=null&&!(a.equals(b)&&a.equals(LocalDate.now())))return v;return sum(source,a,b);}
+    long total(String source,LocalDate a,LocalDate b){Long v=exact(source,a,b);if(v!=null&&(!(a.equals(b)&&a.equals(LocalDate.now()))||count(source,a,b)==0))return v;return sum(source,a,b);}
     boolean hasTotal(String source,LocalDate a,LocalDate b){return exact(source,a,b)!=null||count(source,a,b)>0;}
     void save(String source,Parser.Entry e){
         ContentValues v=new ContentValues();v.put("source",source);v.put("id",e.id);v.put("day",e.day);v.put("cents",e.cents);
