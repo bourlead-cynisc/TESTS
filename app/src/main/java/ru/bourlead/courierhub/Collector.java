@@ -20,7 +20,7 @@ public final class Collector extends AccessibilityService {
     private boolean active=false,history=false,wbVerified=false,passiveWbVerified=false;
     private final Map<String,String> passiveKnown=new HashMap<>();
     private long passiveWbTime=0;
-    private boolean calendarOpened=false;
+    private boolean calendarOpened=false,observedTarget=false;
     private int launchRetries=0;
     private LocalDate lastMagDate=null;
     private LocalDate first,last,wanted;
@@ -121,7 +121,7 @@ public final class Collector extends AccessibilityService {
         nextLaunch();
     }
     private void nextLaunch(){
-        started=SystemClock.elapsedRealtime();lastAction=0;wanted=last;wbVerified=false;calendarOpened=false;lastMagDate=null;launchRetries=0;previousPage="";unchanged=0;pages=0;
+        started=SystemClock.elapsedRealtime();lastAction=0;wanted=last;wbVerified=false;calendarOpened=false;observedTarget=false;lastMagDate=null;launchRetries=0;previousPage="";unchanged=0;pages=0;
         if(!launch(prefs.getString("pkg_"+targets[stage],""))){warnings.add(targets[stage]+": не удалось открыть приложение");next();}
         else prefs.edit().putString("status","Синхронизация: "+(targets[stage].equals(Store.MAG)?"Магнит":"WB")).apply();
     }
@@ -147,11 +147,13 @@ public final class Collector extends AccessibilityService {
         long now=SystemClock.elapsedRealtime();String source=targets[stage];String p=prefs.getString("pkg_"+source,"");
         AccessibilityNodeInfo root=getRootInActiveWindow();String actual=pkg(root);
         if(!actual.equals(p)){
+            if(actual.equals(getPackageName())&&observedTarget){abort("Импорт остановлен пользователем");return;}
             if(actual.equals(getPackageName())&&now-started>7000&&launchRetries==0){launchRetries++;launch(p);started=now;return;}
             if(now-started>12000){warnings.add(source+": экран приложения не открылся");next();}
             else if(!actual.isEmpty()&&!actual.equals(getPackageName())&&now-started>4000){abort("Импорт остановлен: открыт другой экран");}
             return;
         }
+        observedTarget=true;
         if(history){historyStep(root,source,now);return;}
         if(collect(root,source)){next();return;}
         if(now-started>18000){warnings.add(source+": данные не распознаны");next();return;}
