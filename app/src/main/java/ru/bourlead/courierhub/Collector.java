@@ -214,6 +214,7 @@ public final class Collector extends AccessibilityService {
         rangeAttempts++;
         if(picker){
             if(rangePhase<1||rangePhase>3)rangePhase=1;
+            if(rangePhase==2&&!mag&&first.equals(last)){for(String x:lines){LocalDate[] r=Parser.range(x,today);if(r!=null&&r[0].equals(first)&&r[1].equals(last)){rangePhase=3;return;}}}
             if(rangePhase==1||rangePhase==2){
                 LocalDate target=rangePhase==1?first:last;
                 if(calendarDate(root,target,mag,lines)){rangePhase++;return;}
@@ -290,9 +291,11 @@ public final class Collector extends AccessibilityService {
     private boolean openWbCalendar(AccessibilityNodeInfo root,List<String> lines){
         for(String x:lines){
             String z=Parser.clean(x);
+            if(z.equalsIgnoreCase("За")&&clickOrTap(root,z))return true;
             if(z.toLowerCase(Locale.ROOT).startsWith("за ")&&!z.toLowerCase(Locale.ROOT).startsWith("за задание")&&z.length()<70)
                 if(clickOrTap(root,z))return true;
         }
+        for(String x:lines)if(Parser.monthHeader(x,LocalDate.now())!=null&&clickOrTap(root,x))return true;
         return false;
     }
     private boolean openMagCalendar(AccessibilityNodeInfo root,List<String> lines){
