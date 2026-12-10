@@ -63,15 +63,43 @@ public final class MainActivity extends Activity {
   provider(Store.MAG,m,RED);provider(Store.WB,w,PURPLE);
   c=card(body);add(c,text("Синхронизация",18,FG,true));add(c,text(Collector.running==null?"Служба импорта выключена":prefs.getString("status","Ожидание данных"),14,MUTED,false));add(c,text(prefs.getBoolean("auto",false)?"Авто: каждые 5 минут при открытом CourierHub":"Авто выключено • пассивный импорт при просмотре отчётов",12,MUTED,false));
   action(c,"↻ Обновить сейчас",()->{if(Collector.running==null)enable();else if(prefs.getString("pkg_magnit","").isEmpty()&&prefs.getString("pkg_wb","").isEmpty()){tab="Настройки";render();}else Collector.running.sync();});
+  action(c,"Импорт предыдущих дней",this::importDialog);if(Collector.running!=null&&Collector.running.busy())action(c,"Остановить импорт",()->{Collector.running.stop();render();});
   action(c,"Подключить сервисы",()->{tab="Настройки";render();});add(body,text("Показаны только импортированные начисления. Отсутствие данных не означает нулевой доход.",12,MUTED,false));
  }
  void provider(String s,long v,int color){LinearLayout c=card(body);add(c,text("● "+label(s),16,color,true));gap(c,5);int count=db.count(s,from,to);add(c,text(count==0?"Нет данных":money(v),27,FG,true));long last=prefs.getLong("sync_"+s,0);String time=last==0?"Не синхронизировано":"Импорт: "+Instant.ofEpochMilli(last).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("dd.MM HH:mm"));add(c,text((s.equals(Store.WB)?count+" записей • ":"")+time,12,MUTED,false));action(c,"Открыть "+label(s),()->open(s));}
  String label(String s){return s.equals(Store.MAG)?"Магнит Курьер":"WB Курьер";}
  void analytics(){filters();long m=db.sum(Store.MAG,from,to),w=db.sum(Store.WB,from,to),total=m+w;LinearLayout c=card(body);add(c,text("Доход за период",15,MUTED,true));add(c,text(money(total),34,FG,true));gap(c,12);add(c,text("Магнит • "+money(m),16,RED,true));bar(c,total>0?(double)m/total:0,RED);gap(c,12);add(c,text("WB • "+money(w),16,PURPLE,true));bar(c,total>0?(double)w/total:0,PURPLE);List<String[]> list=db.days(from,to);c=card(body);add(c,text("Динамика по дням",18,FG,true));long max=1;for(String[] d:list)max=Math.max(max,Long.parseLong(d[1])+Long.parseLong(d[2]));if(list.isEmpty())add(c,text("Нет данных",14,MUTED,false));else{add(c,text("Среднее за день с данными: "+money(total/list.size()),14,GREEN,true));Collections.reverse(list);for(String[] d:list){long v=Long.parseLong(d[1])+Long.parseLong(d[2]);gap(c,8);add(c,text(d[0]+"  "+money(v),13,FG,false));bar(c,(double)v/max,GREEN);}}}
- void history(){filters();List<String[]> list=db.days(from,to);if(list.isEmpty())add(card(body),text("Пока нет данных",16,MUTED,false));for(String[] d:list){LinearLayout c=card(body);long m=Long.parseLong(d[1]),w=Long.parseLong(d[2]);add(c,text(day(LocalDate.parse(d[0])),15,MUTED,true));add(c,text(money(m+w),26,FG,true));add(c,text("Магнит "+money(m)+" • WB "+money(w),13,MUTED,false));}action(body,"Внести исторический отчёт Магнита",()->pick(from,d->amount("Отчёт за "+day(d),0,v->{db.save(Store.MAG,new Parser.Entry("daily:"+d,d.toString(),v));render();})));}
+ void history(){filters();add(body,text(prefs.getString("status","Ожидание импорта"),13,MUTED,false));if(Collector.running!=null&&Collector.running.busy())action(body,"Остановить импорт",()->{Collector.running.stop();render();});gap(body,8);List<String[]> list=db.days(from,to);if(list.isEmpty())add(card(body),text("Пока нет данных",16,MUTED,false));for(String[] d:list){LinearLayout c=card(body);long m=Long.parseLong(d[1]),w=Long.parseLong(d[2]);add(c,text(day(LocalDate.parse(d[0])),15,MUTED,true));add(c,text(money(m+w),26,FG,true));add(c,text("Магнит "+money(m)+" • WB "+money(w),13,MUTED,false));}action(body,"Импортировать историю за выбранный период",()->startImport(from,to));action(body,"Импорт истории — выбор периода",this::importDialog);action(body,"Внести исторический отчёт Магнита",()->pick(from,d->amount("Отчёт за "+day(d),0,v->{db.save(Store.MAG,new Parser.Entry("daily:"+d,d.toString(),v));render();})));}
  void settings(){LinearLayout c=card(body);add(c,text("Подключение приложений",20,FG,true));add(c,text("Служба читает только выбранные пакеты. Без логинов, root и передачи данных.",14,MUTED,false));action(c,"Настроить службу импорта",this::enable);for(String s:new String[]{Store.MAG,Store.WB}){gap(c,12);add(c,text(label(s),16,s.equals(Store.MAG)?RED:PURPLE,true));add(c,text(prefs.getString("pkg_"+s,"Не выбран"),12,MUTED,false));action(c,"Выбрать приложение",()->choose(s));}
  c=card(body);add(c,text("Автоматизация",19,FG,true));Switch sw=new Switch(this);sw.setText("Автосинхронизация каждые 5 минут");sw.setTextColor(FG);sw.setChecked(prefs.getBoolean("auto",false));sw.setOnCheckedChangeListener((v,on)->prefs.edit().putBoolean("auto",on).apply());add(c,sw);add(c,text("Только при открытом CourierHub и разблокированном экране. Если данные не распознаны, откройте отчёты вручную.",13,MUTED,false));
+ c=card(body);add(c,text("Импорт истории",19,FG,true));add(c,text("Автоматически перебирает доступные даты и прокручивает операции. Держите экран разблокированным. Неподтверждённые даты пропускаются.",13,MUTED,false));action(c,"Выбрать период импорта",this::importDialog);if(Collector.running!=null&&Collector.running.busy())action(c,"Остановить импорт",()->{Collector.running.stop();render();});Switch refresh=new Switch(this);refresh.setText("Повторная проверка последних 3 дней");refresh.setTextColor(FG);refresh.setChecked(prefs.getBoolean("refresh_history",false));refresh.setOnCheckedChangeListener((v,on)->prefs.edit().putBoolean("refresh_history",on).apply());add(c,refresh);add(c,text("При включённой автосинхронизации, не чаще раза в час.",12,MUTED,false));
  c=card(body);add(c,text("Дневная цель по умолчанию",19,FG,true));add(c,text(money(prefs.getLong("default_goal",300000)),28,GREEN,true));action(c,"Изменить цель",()->amount("Цель по умолчанию",prefs.getLong("default_goal",300000),v->{if(v>0){prefs.edit().putLong("default_goal",v).apply();render();}}));}
+
+ void importDialog(){
+  LocalDate t=LocalDate.now();
+  String[] names={"Последние 7 дней","Последние 30 дней","Последние 90 дней","Текущий месяц","Вся доступная история (до 10 лет)","Произвольный период"};
+  new AlertDialog.Builder(this).setTitle("Импорт истории").setItems(names,(d,n)->{
+   switch(n){
+    case 0:startImport(t.minusDays(6),t);break;
+    case 1:startImport(t.minusDays(29),t);break;
+    case 2:startImport(t.minusDays(89),t);break;
+    case 3:startImport(t.withDayOfMonth(1),t);break;
+    case 4:startImport(t.minusYears(10),t);break;
+    default:pick(from,a->pick(to,b->startImport(a,b)));
+   }
+  }).setNegativeButton("Отмена",null).show();
+ }
+ void startImport(LocalDate a,LocalDate b){
+  if(b.isBefore(a)||b.isAfter(LocalDate.now())){toast("Некорректный диапазон");return;}
+  if(Collector.running==null){toast("Сначала включите службу импорта");enable();return;}
+  if(prefs.getString("pkg_magnit","").isEmpty()&&prefs.getString("pkg_wb","").isEmpty()){tab="Настройки";render();toast("Сначала подключите сервисы");return;}
+  if(Collector.running.busy()){toast("Импорт уже выполняется");return;}
+  new AlertDialog.Builder(this).setTitle("Импортировать историю?")
+    .setMessage(day(a)+" — "+day(b)+"\nCourierHub будет открывать выбранные приложения, переключать даты и прокручивать историю. Не выполняйте заказы в это время. Для остановки вернитесь в CourierHub. Возможны пропуски недоступных дат.")
+    .setPositiveButton("Начать",(d,n)->{from=a;to=b;tab="История";render();h.postDelayed(()->{if(Collector.running!=null)Collector.running.importHistory(a,b);},600);})
+    .setNegativeButton("Отмена",null).show();
+ }
+
  void enable(){startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));}
  void open(String s){String p=prefs.getString("pkg_"+s,"");Intent i=getPackageManager().getLaunchIntentForPackage(p);if(i==null)choose(s);else startActivity(i);}
  List<ResolveInfo> apps(){Intent i=new Intent(Intent.ACTION_MAIN);i.addCategory(Intent.CATEGORY_LAUNCHER);List<ResolveInfo> l=new ArrayList<>(getPackageManager().queryIntentActivities(i,0));l.sort(Comparator.comparing(x->x.loadLabel(getPackageManager()).toString(),String.CASE_INSENSITIVE_ORDER));return l;}
