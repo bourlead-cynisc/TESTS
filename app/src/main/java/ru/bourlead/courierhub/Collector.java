@@ -78,7 +78,7 @@ public final class Collector extends AccessibilityService {
             Parser.Entry entry=Parser.magnitReport(lines,today);
             if(entry!=null){db.save(source,entry);ok=true;}
         }else{
-            boolean header=Parser.has(lines,"История операций");
+            boolean header=Parser.has(lines,"История операций")||(Parser.has(lines,"Баланс")&&containsDatedTransactions(lines));
             boolean rows=false;for(String x:lines)if(Parser.ID.matcher(x).find()){rows=true;break;}
             if(header){passiveWbVerified=true;passiveWbTime=SystemClock.elapsedRealtime();}
             if(!header&&(!rows||SystemClock.elapsedRealtime()-passiveWbTime>120000)){passiveWbVerified=false;passiveKnown.clear();}
@@ -201,13 +201,13 @@ public final class Collector extends AccessibilityService {
             if(!clicked&&calendarOpened)clicked=moveCalendar(root,wanted,lines);
             if(!clicked&&!calendarOpened){
                 for(String label:new String[]{"Календарь","Выбрать дату","Выбор даты","Открыть календарь"})if(clickLabel(root,label,0)){clicked=true;calendarOpened=true;break;}
-                if(!clicked&&entry!=null){clicked=openCalendarByTotal(root,entry);calendarOpened=clicked;}
+                
             }
             unchanged++;
             return;
         }
         if(!wbVerified){
-            if(Parser.has(lines,"История операций")){wbVerified=true;}
+            if(Parser.has(lines,"История операций")||(Parser.has(lines,"Баланс")&&containsDatedTransactions(lines))){wbVerified=true;}
             else{
                 if(now-started>25000){warnings.add("WB: история не открылась");next();return;}
                 boolean rows=false;for(String x:lines)if(Parser.ID.matcher(x).find()){rows=true;break;}
@@ -234,7 +234,7 @@ public final class Collector extends AccessibilityService {
         if(unchanged>=3||pages>=1200||now-started>1800000){
             warnings.add("WB: достигнут предел видимой истории, полнота не подтверждена");next();return;
         }
-        if(!scrollHistory(root,0,false)&&!swipeHistory(root,false)){
+        if(!swipeHistory(root,false)&&!scrollHistory(root,0,false)){
             warnings.add("WB: дальнейшая прокрутка недоступна");next();return;
         }
         pages++;
@@ -316,10 +316,6 @@ public final class Collector extends AccessibilityService {
         for(int i=0;i<n.getChildCount();i++)findRects(n.getChild(i),label,out,depth+1);
     }
     private boolean tap(float x,float y){Path p=new Path();p.moveTo(x,y);return dispatchGesture(new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(p,0,70)).build(),null,null);}
-    private boolean openCalendarByTotal(AccessibilityNodeInfo root,Parser.Entry entry){
-        // No blind screen-coordinate click. If the date has no accessible calendar control, use manual mode.
-        return false;
-    }
     private boolean swipeHistory(AccessibilityNodeInfo root,boolean up){
         ArrayList<Rect> rows=new ArrayList<>();transactionRects(root,rows,0);
         if(rows.size()<2)return false;
@@ -332,6 +328,7 @@ public final class Collector extends AccessibilityService {
         Path p=new Path();p.moveTo(x,up?y2:y1);p.lineTo(x,up?y2+distance:y1-distance);
         return dispatchGesture(new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(p,0,400)).build(),null,null);
     }
+    private static boolean containsDatedTransactions(List<String> lines){boolean date=false,id=false;for(String x:lines){if(Parser.reportDate(x,LocalDate.now())!=null)date=true;if(Parser.ID.matcher(x).find())id=true;}return date&&id;}
     private static void transactionRects(AccessibilityNodeInfo n,List<Rect> out,int depth){
         if(n==null||depth>40||!n.isVisibleToUser())return;
         if(n.getText()!=null&&Parser.ID.matcher(n.getText().toString()).find()){
