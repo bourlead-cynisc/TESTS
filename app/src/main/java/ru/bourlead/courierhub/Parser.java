@@ -147,4 +147,81 @@ final class Parser {
         }
         return out;
     }
+
+    static final class Period {
+        final LocalDate first,last;final long cents;
+        Period(LocalDate first,LocalDate last,long cents){this.first=first;this.last=last;this.cents=cents;}
+        boolean matches(LocalDate a,LocalDate b){return first.equals(a)&&last.equals(b);}
+    }
+    static final String[] SHORT={"янв","фев","мар","апр","май","июн","июл","авг","сен","окт","ноя","дек"};
+    static final String[] NOM={"январь","февраль","март","апрель","май","июнь","июль","август","сентябрь","октябрь","ноябрь","декабрь"};
+    static YearMonth monthHeader(String s,LocalDate today){
+        String x=clean(s).toLowerCase(Locale.ROOT).replaceAll("\\s+г\\.?$","").trim();
+        for(int i=0;i<12;i++){
+            if(x.equals(NOM[i]))return YearMonth.of(today.getYear(),i+1);
+            if(x.matches(NOM[i]+"\\s+\\d{4}"))return YearMonth.of(Integer.parseInt(x.substring(x.length()-4)),i+1);
+        }return null;
+    }
+    static LocalDate shortDate(String s,LocalDate reference){
+        s=clean(s).toLowerCase(Locale.ROOT).replaceAll("\\s+г\\.?$","").trim();
+        LocalDate d=reportDate(s,reference);if(d!=null)return d;
+        Matcher m=Pattern.compile("^(\\d{1,2})\\s+([а-яё]+)\\.?(?:\\s+(\\d{4}))?$").matcher(s);
+        if(!m.matches())return null;
+        int month=-1;
+        for(int i=0;i<12;i++)if(m.group(2).equals(SHORT[i])||m.group(2).equals(NOM[i])||m.group(2).equals(MONTHS[i])||m.group(2).equals("сент")&&i==8)month=i+1;
+        if(month<1)return null;
+        try{
+            LocalDate result=LocalDate.of(m.group(3)==null?reference.getYear():Integer.parseInt(m.group(3)),month,Integer.parseInt(m.group(1)));
+            if(m.group(3)==null&&result.isAfter(reference))result=result.minusYears(1);
+            return result.isAfter(reference)?null:result;
+        }catch(Exception e){return null;}
+    }
+    static LocalDate[] range(String raw,LocalDate today){
+        String s=clean(raw).toLowerCase(Locale.ROOT).replaceFirst("^за\\s+","").trim();
+        String[] parts=s.split("\\s*[-–—]\\s*",-1);
+        if(parts.length==2){
+            LocalDate b=shortDate(parts[1],today);if(b==null)return null;
+            String left=parts[0];
+            if(left.matches("\\d{1,2}"))left+=" "+MONTHS[b.getMonthValue()-1]+" "+b.getYear();
+            LocalDate a=shortDate(left,b);
+            if(a!=null&&!a.isAfter(b))return new LocalDate[]{a,b};
+        }else if(parts.length==1){
+            LocalDate d=shortDate(s,today);if(d!=null)return new LocalDate[]{d,d};
+        }
+        return null;
+    }
+    static Period magnitPeriod(List<String> l,LocalDate today){
+        if(!has(l,"Выбранный период"))return null;
+        for(int i=0;i<l.size();i++){
+            String x=clean(l.get(i));Matcher m=MONEY.matcher(x);
+            if(!m.find())continue;
+            Long v=money(x);if(v==null)return null;
+            String prefix=clean(x.substring(0,m.start()));
+            LocalDate[] r=range(prefix,today);
+            if(r==null&&prefix.isEmpty()&&i>0)r=range(l.get(i-1),today);
+            return r==null?null:new Period(r[0],r[1],v);
+        }
+        return null;
+    }
+    static Period wbPeriod(List<String> l,LocalDate today){
+        if(!has(l,"Баланс")||has(l,"ВЫБЕРИТЕ ДИАПАЗОН ДАТ"))return null;
+        LocalDate[] r=null;
+        for(int i=0;i<l.size();i++){
+            String x=clean(l.get(i));String low=x.toLowerCase(Locale.ROOT);
+            if(low.startsWith("за ")||low.matches("\\d.*[-–—].*")){
+                r=range(x,today);
+                if(r==null&&low.startsWith("за ")){
+                    YearMonth m=monthHeader(low.substring(3),today);
+                    if(m!=null&&m.equals(YearMonth.from(today)))r=new LocalDate[]{m.atDay(1),today};
+                }
+            }
+            if(low.startsWith("начислений")&&r!=null){
+                Long v=money(x);
+                if(v==null&&i+1<l.size())v=money(l.get(i+1));
+                if(v!=null)return new Period(r[0],r[1],v);
+            }
+            if(low.equals("история операций"))break;
+        }
+        return null;
+    }
 }
