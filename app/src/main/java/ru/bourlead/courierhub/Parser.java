@@ -208,6 +208,7 @@ final class Parser {
         LocalDate[] r=null;
         for(int i=0;i<l.size();i++){
             String x=clean(l.get(i));String low=x.toLowerCase(Locale.ROOT);
+            if(low.equals("за")&&i+1<l.size()){x+=" "+clean(l.get(i+1));low=x.toLowerCase(Locale.ROOT);}
             if(low.startsWith("за ")||low.matches("\\d.*[-–—].*")){
                 r=range(x,today);
                 if(r==null&&low.startsWith("за ")){
