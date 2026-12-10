@@ -20,6 +20,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Test date and amount parsers
+        run: |
+          mkdir -p /tmp/courierhub-tests
+          javac -encoding UTF-8 -d /tmp/courierhub-tests app/src/main/java/ru/bourlead/courierhub/Parser.java tests/ParserTest.java
+          java -cp /tmp/courierhub-tests ru.bourlead.courierhub.ParserTest
       - run: gradle --no-daemon :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
