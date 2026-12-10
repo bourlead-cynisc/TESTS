@@ -14,14 +14,22 @@ public final class Collector extends AccessibilityService {
     static final String PREF="hub";
     private SharedPreferences prefs;
     private final Handler h=new Handler(Looper.getMainLooper());
-    private boolean active=false;
+    private boolean active=false,history=false,wbVerified=false;
+    private LocalDate first,last,wanted;
+    private final Map<String,String> known=new HashMap<>();
+    private final Set<String> imported=new HashSet<>();
+    private String previousPage="";
+    private int unchanged=0, pages=0, missed=0;
+    private long historyRefresh=0;
+    private final ArrayList<String> warnings=new ArrayList<>();
     private String[] targets;
     private int stage=0;
     private long started=0,lastAction=0,lastAuto=0;
     private final Runnable ticker=new Runnable(){public void run(){
         if(active)step();
         else if(prefs.getBoolean("auto",false)&&SystemClock.elapsedRealtime()-lastAuto>=300000&&onDashboard()){
-            lastAuto=SystemClock.elapsedRealtime();sync();
+            lastAuto=SystemClock.elapsedRealtime();
+            if(prefs.getBoolean("refresh_history",false)&&lastAuto-historyRefresh>=3600000){historyRefresh=lastAuto;importHistory(LocalDate.now().minusDays(2),LocalDate.now());}else sync();
         }
         h.postDelayed(this,active?900:5000);
     }};
@@ -59,7 +67,7 @@ public final class Collector extends AccessibilityService {
         List<String> lines=new ArrayList<>();flatten(root,lines,0);
         LocalDate today=LocalDate.now();Store db=Store.get(this);boolean ok=false;
         if(source.equals(Store.MAG)){
-            Parser.Entry entry=Parser.magnit(lines,today);
+            Parser.Entry entry=Parser.magnitReport(lines,today);
             if(entry!=null){db.save(source,entry);ok=true;}
         }else{
             List<Parser.Entry> items=Parser.wb(lines,today);
@@ -75,31 +83,37 @@ public final class Collector extends AccessibilityService {
         String source=p.equals(prefs.getString("pkg_magnit",""))?Store.MAG:p.equals(prefs.getString("pkg_wb",""))?Store.WB:null;
         if(source==null)return;
         AccessibilityNodeInfo root=getRootInActiveWindow();
-        if(p.equals(pkg(root)))collect(root,source);
+        if(!active&&p.equals(pkg(root)))collect(root,source);
     }
     private boolean launch(String p){
         Intent i=getPackageManager().getLaunchIntentForPackage(p);
         if(i==null)return false;i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         try{startActivity(i);return true;}catch(RuntimeException e){return false;}
     }
-    void sync(){
+    void sync(){begin(false,LocalDate.now(),LocalDate.now());}
+    void importHistory(LocalDate a,LocalDate b){begin(true,a,b);}
+    void stop(){if(active){abort("Импорт остановлен пользователем");}}
+    boolean busy(){return active;}
+    private void begin(boolean historical,LocalDate a,LocalDate b){
         if(active||!onDashboard())return;
+        if(a.isAfter(b)||b.isAfter(LocalDate.now()))return;
+        history=historical;first=a;last=b;imported.clear();known.clear();warnings.clear();missed=0;
         ArrayList<String> l=new ArrayList<>();
         for(String s:new String[]{Store.MAG,Store.WB})if(!prefs.getString("pkg_"+s,"").isEmpty())l.add(s);
         if(l.isEmpty())return;
-        targets=l.toArray(new String[0]);stage=0;active=true;lastAuto=SystemClock.elapsedRealtime();
+        targets=l.toArray(new String[0]);stage=0;active=true;prefs.edit().putBoolean("import_running",true).apply();lastAuto=SystemClock.elapsedRealtime();
         nextLaunch();
     }
     private void nextLaunch(){
-        started=SystemClock.elapsedRealtime();lastAction=0;
+        started=SystemClock.elapsedRealtime();lastAction=0;wanted=last;wbVerified=false;previousPage="";unchanged=0;pages=0;
         if(!launch(prefs.getString("pkg_"+targets[stage],""))){abort("Не удалось открыть приложение");}
         else prefs.edit().putString("status","Синхронизация: "+(targets[stage].equals(Store.MAG)?"Магнит":"WB")).apply();
     }
-    private void abort(String reason){active=false;prefs.edit().putString("status",reason).apply();}
+    private void abort(String reason){active=false;prefs.edit().putString("status",reason).putBoolean("import_running",false).apply();}
     private void next(){
         stage++;
         if(stage>=targets.length){
-            abort("Синхронизация завершена");launch(getPackageName());
+            abort(history?("Импорт: "+imported.size()+" записей"+(warnings.isEmpty()?" • проход завершён":" • неполный: "+String.join("; ",warnings))):(warnings.isEmpty()?"Синхронизация завершена":"Синхронизация частичная: "+String.join("; ",warnings)));launch(getPackageName());
         }else nextLaunch();
     }
     private static boolean clickLabel(AccessibilityNodeInfo n,String label,int depth){
@@ -120,8 +134,9 @@ public final class Collector extends AccessibilityService {
             if(now-started>5000)abort("Синхронизация остановлена: другой экран");
             return;
         }
+        if(history){historyStep(root,source,now);return;}
         if(collect(root,source)){next();return;}
-        if(now-started>18000){abort("Откройте отчёты вручную: данные не распознаны");return;}
+        if(now-started>18000){warnings.add(source+": данные не распознаны");next();return;}
         if(now-lastAction<2200)return;
         lastAction=now;
         if(source.equals(Store.MAG)){
@@ -130,6 +145,143 @@ public final class Collector extends AccessibilityService {
             if(!clickLabel(root,"Баланс",0))clickLabel(root,"Профиль",0);
         }
     }
+
+    private void saveHistory(String source,Parser.Entry e){
+        LocalDate d=LocalDate.parse(e.day);
+        if(d.isBefore(first)||d.isAfter(last))return;
+        Store.get(this).save(source,e);
+        imported.add(source+":"+e.id);
+        prefs.edit().putLong("sync_"+source,System.currentTimeMillis())
+            .putString("status","Импорт • "+imported.size()+" записей • "+e.day).apply();
+    }
+    private void historyStep(AccessibilityNodeInfo root,String source,long now){
+        if(now-lastAction<1700)return;
+        lastAction=now;
+        ArrayList<String> lines=new ArrayList<>();flatten(root,lines,0);
+        if(source.equals(Store.MAG)){
+            if(!Parser.has(lines,"Отчеты")&&!Parser.has(lines,"Отчёты")){
+                if(now-started>25000){warnings.add("Магнит: отчёты не открылись");next();return;}
+                if(!clickLabel(root,"Отчёты",0))clickLabel(root,"Отчеты",0);
+                return;
+            }
+            Parser.Entry entry=Parser.magnitReport(lines,LocalDate.now());
+            LocalDate current=entry==null?null:LocalDate.parse(entry.day);
+            if(entry!=null)saveHistory(source,entry);
+            if(wanted.isBefore(first)){next();return;}
+            if(wanted.equals(current)){
+                wanted=wanted.minusDays(1);started=now;unchanged=0;
+                if(wanted.isBefore(first)){next();return;}
+            }
+            if(now-started>30000||unchanged>10){
+                warnings.add("Магнит: не удалось подтвердить дату "+wanted);next();return;
+            }
+            // Never infer a saved date from a click alone. The following report must show the expected date.
+            boolean clicked=false;
+            if(current!=null&&current.with(DayOfWeek.MONDAY).equals(wanted.with(DayOfWeek.MONDAY)))
+                clicked=clickWeekDay(root,wanted);
+            if(!clicked)clicked=clickFullDate(root,wanted,0);
+            if(!clicked){
+                for(String label:new String[]{"Календарь","Выбрать дату","Выбор даты","Открыть календарь"})if(clickLabel(root,label,0)){clicked=true;break;}
+            }
+            if(!clicked)clicked=moveCalendar(root,wanted,lines);
+            unchanged++;
+            return;
+        }
+        if(!wbVerified){
+            if(Parser.has(lines,"История операций"))wbVerified=true;
+            else{
+                if(now-started>25000){warnings.add("WB: история не открылась");next();return;}
+                if(!clickLabel(root,"Баланс",0))clickLabel(root,"Профиль",0);
+                return;
+            }
+        }
+        // If a non-history screen appeared, do not scroll or interpret it as transactions.
+        boolean hasHistory=Parser.has(lines,"История операций");
+        boolean hasEntries=false;
+        for(String s:lines)if(Parser.ID.matcher(s).find()){hasEntries=true;break;}
+        if(!hasHistory&&!hasEntries){warnings.add("WB: экран истории изменился");next();return;}
+        List<Parser.Entry> items=Parser.wbPage(lines,LocalDate.now(),known,wbVerified);
+        boolean older=false;
+        for(Parser.Entry e:items){
+            known.put(e.id,e.day);saveHistory(source,e);
+            if(LocalDate.parse(e.day).isBefore(first))older=true;
+        }
+        if(older){next();return;}
+        String signature=String.join("\u001f",lines);
+        if(signature.equals(previousPage))unchanged++;else unchanged=0;
+        previousPage=signature;
+        if(unchanged>=3||pages>=1200||now-started>1800000){
+            warnings.add("WB: достигнут предел видимой истории, полнота не подтверждена");next();return;
+        }
+        if(!scrollHistory(root,0)){
+            warnings.add("WB: дальнейшая прокрутка недоступна");next();return;
+        }
+        pages++;
+    }
+    private static boolean tapNode(AccessibilityNodeInfo n){
+        for(int i=0;n!=null&&i<3;i++,n=n.getParent())if(n.isClickable()&&n.isEnabled())return n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        return false;
+    }
+    private static boolean clickFullDate(AccessibilityNodeInfo n,LocalDate target,int depth){
+        if(n==null||depth>40||!n.isVisibleToUser())return false;
+        String t=n.getText()==null?"":Parser.clean(n.getText().toString());
+        String d=n.getContentDescription()==null?"":Parser.clean(n.getContentDescription().toString());
+        // Require an explicit date including month, not a bare number or a payout amount.
+        if((target.equals(Parser.reportDate(t,LocalDate.now()))&&!t.equalsIgnoreCase("Сегодня")&&!t.equalsIgnoreCase("Вчера")||
+            target.equals(Parser.reportDate(d,LocalDate.now()))&&!d.equalsIgnoreCase("Сегодня")&&!d.equalsIgnoreCase("Вчера"))&&n.isClickable()&&n.isEnabled())
+            return n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        for(int i=0;i<n.getChildCount();i++)if(clickFullDate(n.getChild(i),target,depth+1))return true;
+        return false;
+    }
+    private static boolean clickWeekDay(AccessibilityNodeInfo root,LocalDate date){
+        String[] weekdays={"Пн","Вт","Ср","Чт","Пт","Сб","Вс"};
+        return weekNode(root,weekdays[date.getDayOfWeek().getValue()-1],String.valueOf(date.getDayOfMonth()),0);
+    }
+    private static boolean weekNode(AccessibilityNodeInfo n,String weekday,String number,int depth){
+        if(n==null||depth>40||!n.isVisibleToUser())return false;
+        if(n.isClickable()&&n.isEnabled()){
+            List<String> texts=new ArrayList<>();flatten(n,texts,0);
+            if(texts.size()<=4){
+                String t=String.join(" ",texts).replaceAll("\\s+"," ").trim();
+                if(t.equalsIgnoreCase(weekday+" "+number)||t.equalsIgnoreCase(number+" "+weekday))
+                    return n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            }
+        }
+        for(int i=0;i<n.getChildCount();i++)if(weekNode(n.getChild(i),weekday,number,depth+1))return true;
+        return false;
+    }
+    private static boolean moveCalendar(AccessibilityNodeInfo root,LocalDate target,List<String> lines){
+        String[] months={"январь","февраль","март","апрель","май","июнь","июль","август","сентябрь","октябрь","ноябрь","декабрь"};
+        YearMonth shown=null;
+        for(String raw:lines){
+            String t=Parser.clean(raw).toLowerCase(Locale.ROOT);
+            for(int i=0;i<months.length;i++)if(t.matches(months[i]+"\\s+\\d{4}")){
+                try{shown=YearMonth.of(Integer.parseInt(t.substring(t.length()-4)),i+1);}catch(Exception ignored){}
+            }
+        }
+        if(shown==null)return false;
+        YearMonth requested=YearMonth.from(target);
+        if(shown.equals(requested)){
+            // Only calendar widgets with an explicitly dated accessible node are safe to select.
+            return clickFullDate(root,target,0);
+        }
+        String[] labels=shown.isAfter(requested)?new String[]{"Предыдущий месяц","Прошлый месяц"}:new String[]{"Следующий месяц"};
+        for(String s:labels)if(clickLabel(root,s,0))return true;
+        return false;
+    }
+    private static boolean scrollHistory(AccessibilityNodeInfo n,int depth){
+        if(n==null||depth>40||!n.isVisibleToUser())return false;
+        // Prefer deepest scroll container holding transaction rows.
+        for(int i=0;i<n.getChildCount();i++)if(scrollHistory(n.getChild(i),depth+1))return true;
+        if(!n.isScrollable())return false;
+        List<String> texts=new ArrayList<>();flatten(n,texts,0);
+        boolean transaction=false;for(String s:texts)if(Parser.ID.matcher(s).find()){transaction=true;break;}
+        if(!transaction)return false;
+        for(AccessibilityNodeInfo.AccessibilityAction a:n.getActionList())
+            if(a.getId()==AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.getId()&&n.performAction(a.getId()))return true;
+        return n.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+    }
+
     @Override public void onInterrupt(){if(prefs!=null)abort("Служба прервана");}
     @Override public void onDestroy(){h.removeCallbacksAndMessages(null);if(prefs!=null)prefs.unregisterOnSharedPreferenceChangeListener(listener);running=null;super.onDestroy();}
 }
