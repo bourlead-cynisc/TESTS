@@ -131,7 +131,7 @@ public final class Collector extends AccessibilityService {
         long now=SystemClock.elapsedRealtime();String source=targets[stage];String p=prefs.getString("pkg_"+source,"");
         AccessibilityNodeInfo root=getRootInActiveWindow();String actual=pkg(root);
         if(!actual.equals(p)){
-            if(now-started>5000)abort("Синхронизация остановлена: другой экран");
+            if(actual.equals(getPackageName())&&now-started>2500)abort("Импорт остановлен пользователем");else if(now-started>5000)abort("Синхронизация остановлена: другой экран");
             return;
         }
         if(history){historyStep(root,source,now);return;}
@@ -188,9 +188,11 @@ public final class Collector extends AccessibilityService {
             return;
         }
         if(!wbVerified){
-            if(Parser.has(lines,"История операций"))wbVerified=true;
+            if(Parser.has(lines,"История операций")){wbVerified=true;}
             else{
                 if(now-started>25000){warnings.add("WB: история не открылась");next();return;}
+                boolean rows=false;for(String x:lines)if(Parser.ID.matcher(x).find()){rows=true;break;}
+                if(rows&&scrollHistory(root,0,true))return;
                 if(!clickLabel(root,"Баланс",0))clickLabel(root,"Профиль",0);
                 return;
             }
@@ -213,7 +215,7 @@ public final class Collector extends AccessibilityService {
         if(unchanged>=3||pages>=1200||now-started>1800000){
             warnings.add("WB: достигнут предел видимой истории, полнота не подтверждена");next();return;
         }
-        if(!scrollHistory(root,0)){
+        if(!scrollHistory(root,0,false)){
             warnings.add("WB: дальнейшая прокрутка недоступна");next();return;
         }
         pages++;
@@ -269,17 +271,17 @@ public final class Collector extends AccessibilityService {
         for(String s:labels)if(clickLabel(root,s,0))return true;
         return false;
     }
-    private static boolean scrollHistory(AccessibilityNodeInfo n,int depth){
+    private static boolean scrollHistory(AccessibilityNodeInfo n,int depth,boolean up){
         if(n==null||depth>40||!n.isVisibleToUser())return false;
         // Prefer deepest scroll container holding transaction rows.
-        for(int i=0;i<n.getChildCount();i++)if(scrollHistory(n.getChild(i),depth+1))return true;
+        for(int i=0;i<n.getChildCount();i++)if(scrollHistory(n.getChild(i),depth+1,up))return true;
         if(!n.isScrollable())return false;
         List<String> texts=new ArrayList<>();flatten(n,texts,0);
         boolean transaction=false;for(String s:texts)if(Parser.ID.matcher(s).find()){transaction=true;break;}
         if(!transaction)return false;
         for(AccessibilityNodeInfo.AccessibilityAction a:n.getActionList())
-            if(a.getId()==AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.getId()&&n.performAction(a.getId()))return true;
-        return n.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+            if(a.getId()==(up?AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.getId():AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.getId())&&n.performAction(a.getId()))return true;
+        return n.performAction(up?AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD:AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
     }
 
     @Override public void onInterrupt(){if(prefs!=null)abort("Служба прервана");}
