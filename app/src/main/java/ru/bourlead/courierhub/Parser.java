@@ -224,4 +224,27 @@ final class Parser {
         }
         return null;
     }
+
+    static final Pattern SLOT=Pattern.compile("^\\d{1,2}:\\d{2}\\s*[-–—]\\s*\\d{1,2}:\\d{2}$");
+    static final Pattern DAY_HEADER=Pattern.compile("^\\d{1,2}\\s+[а-яё]+(?:\\s+\\d{4})?$",Pattern.CASE_INSENSITIVE|Pattern.UNICODE_CASE);
+    static List<Entry> magnitCompleteDays(List<String> l,LocalDate a,LocalDate b){
+        List<Entry> out=new ArrayList<>();
+        LocalDate day=null;long total=0;boolean valid=true,card=false;int count=0;
+        for(String raw:l){
+            String x=clean(raw);String low=x.toLowerCase(Locale.ROOT);
+            LocalDate d=DAY_HEADER.matcher(x).matches()?reportDate(x,b):null;
+            if(d!=null&&!d.isBefore(a)&&!d.isAfter(b)){
+                if(day!=null&&!day.equals(d)&&valid&&!card&&count>0)out.add(new Entry("daily:"+day,day.toString(),total));
+                day=d;total=0;valid=true;card=false;count=0;continue;
+            }
+            if(day==null)continue;
+            boolean start=SLOT.matcher(x).matches()||low.equals("вознаграждение")||low.equals("нарушение правил")||low.equals("компенсация")||low.equals("корректировка");
+            if(start){if(card)valid=false;card=true;continue;}
+            if(low.contains("детализация")||low.matches("^\\d{1,2}:\\d{2}$"))valid=false;
+            Long v=money(x);
+            if(v!=null){if(!card)valid=false;else{total+=v;count++;card=false;}}
+        }
+        // Last visible day may extend below the screen; never save it as a complete day.
+        return out;
+    }
 }
