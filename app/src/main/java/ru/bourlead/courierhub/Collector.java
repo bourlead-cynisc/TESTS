@@ -250,7 +250,7 @@ public final class Collector extends AccessibilityService {
             else if(first.equals(today.with(DayOfWeek.MONDAY))&&last.equals(today))preset="Текущая неделя";
             else if(first.equals(today.withDayOfMonth(1))&&last.equals(today))preset="Текущий месяц";
             // Current-week/month preset may include future days; only accept the returned exact date range.
-            if(rangePhase==0&&rangeAttempts<5&&preset!=null&&clickOrTap(root,preset)){rangePhase=4;confirmAt=now;confirmAttempts=2;return;}
+            if(rangePhase==0&&first.equals(last)&&preset!=null&&clickOrTap(root,preset)){rangePhase=4;confirmAt=now;confirmAttempts=2;return;}
             if(clickOrTap(root,"Задать другой период")){rangePhase=1;return;}
             return;
         }
@@ -357,7 +357,7 @@ public final class Collector extends AccessibilityService {
         for(int i=0;i<n.getChildCount();i++)nodes(n.getChild(i),list,depth+1);
     }
     private boolean calendarDate(AccessibilityNodeInfo root,LocalDate target,boolean mag,List<String> lines){
-        if(clickFullDate(root,target,0))return true;
+        if(!mag&&clickFullDate(root,target,0))return true;
         List<NodeRect> all=new ArrayList<>();nodes(root,all,0);all.sort(Comparator.comparingInt(n->n.rect.centerY()));
         List<NodeRect> headers=new ArrayList<>();
         for(NodeRect n:all)if(Parser.monthHeader(n.text,LocalDate.now())!=null)headers.add(n);
@@ -373,7 +373,7 @@ public final class Collector extends AccessibilityService {
             if(!mag)return false;
             calendarSwipe(root,true);return false;
         }
-        if(headers.isEmpty())return false;
+        if(headers.isEmpty())return clickFullDate(root,target,0);
         YearMonth shown=Parser.monthHeader(headers.get(0).text,LocalDate.now());
         if(mag){
             YearMonth end=Parser.monthHeader(headers.get(headers.size()-1).text,LocalDate.now());
