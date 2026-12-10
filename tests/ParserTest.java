@@ -17,6 +17,10 @@ public class ParserTest {
   wb=Parser.wbPage(Arrays.asList("Начисление","+87,30 ₽","Задание № 1147186438","Начисление","+83,94 ₽","Задание № 1147176295","07.12","Начисление","+10,00 ₽","Задание № 123456"),t,seen,true);
   require(wb.size()==3&&wb.get(1).day.equals("2026-12-08")&&wb.get(2).day.equals("2026-12-07"));
   require(Parser.wbPage(Arrays.asList("Начисление","+9,00 ₽","Задание № 123456"),t,new HashMap<>(),true).isEmpty());
+  require(Parser.reportDate("Вчера, 9 декабря",t).equals(t.minusDays(1)));
+  require(Parser.reportDate("За 8 декабря",t).equals(t.minusDays(2)));
+  m=Parser.magnitReport(Arrays.asList("Отчеты","Вчера","Итого","130,74 ₽"),t);
+  require(m!=null&&m.day.equals("2026-12-09")&&m.cents==13074);
   System.out.println("Parser tests passed");
  }
  static void require(boolean b){if(!b)throw new AssertionError();}
