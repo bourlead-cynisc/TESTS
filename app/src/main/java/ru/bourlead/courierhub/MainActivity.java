@@ -1,0 +1,83 @@
+package ru.bourlead.courierhub;
+import android.app.*;
+import android.content.*;
+import android.content.pm.*;
+import android.content.res.ColorStateList;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.*;
+import android.provider.Settings;
+import android.text.InputType;
+import android.view.*;
+import android.widget.*;
+import java.math.BigDecimal;
+import java.time.*;
+import java.time.format.DateTimeFormatter;
+import java.util.*;
+
+public final class MainActivity extends Activity {
+ static boolean visible=false;
+ static final int BG=0xff10151e,CARD=0xff1a2330,FG=0xfff1f5f9,MUTED=0xffa4b2c5,GREEN=0xff45e3ac,RED=0xffff686e,PURPLE=0xffc68cff;
+ static final Locale RU=new Locale("ru","RU");
+ Store db; SharedPreferences prefs; LinearLayout body; LocalDate from=LocalDate.now(),to=from; String tab="Главная";
+ final Handler h=new Handler(Looper.getMainLooper()); boolean dirty=false;
+ final SharedPreferences.OnSharedPreferenceChangeListener listener=(p,k)->dirty=true;
+ final Runnable tick=new Runnable(){public void run(){if(dirty&&visible){dirty=false;render();}h.postDelayed(this,1500);}};
+ @Override public void onCreate(Bundle b){super.onCreate(b);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);db=Store.get(this);prefs=getSharedPreferences(Collector.PREF,MODE_PRIVATE);prefs.registerOnSharedPreferenceChangeListener(listener);if(!prefs.getBoolean("initialized",false)){detect();prefs.edit().putBoolean("initialized",true).apply();}render();h.post(tick);}
+ @Override public void onResume(){super.onResume();visible=true;if(db!=null)render();}
+ @Override public void onPause(){visible=false;super.onPause();}
+ @Override public void onDestroy(){h.removeCallbacksAndMessages(null);prefs.unregisterOnSharedPreferenceChangeListener(listener);super.onDestroy();}
+ int dp(float v){return (int)(getResources().getDisplayMetrics().density*v+0.5f);}
+ GradientDrawable shape(int color,int radius){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));return d;}
+ TextView text(String s,int size,int color,boolean bold){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);if(bold)t.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));return t;}
+ LinearLayout col(){LinearLayout l=new LinearLayout(this);l.setOrientation(1);return l;}
+ LinearLayout row(){LinearLayout l=new LinearLayout(this);l.setGravity(Gravity.CENTER_VERTICAL);return l;}
+ void gap(LinearLayout l,int n){l.addView(new View(this),new LinearLayout.LayoutParams(1,dp(n)));}
+ void add(LinearLayout l,View v){l.addView(v,new LinearLayout.LayoutParams(-1,-2));}
+ LinearLayout card(LinearLayout l){LinearLayout c=col();c.setBackground(shape(CARD,22));c.setPadding(dp(18),dp(17),dp(18),dp(17));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(12);l.addView(c,p);return c;}
+ TextView button(String s,int color,Runnable r){TextView t=text(s,14,color,true);t.setGravity(Gravity.CENTER);t.setPadding(dp(14),dp(12),dp(14),dp(12));t.setMinHeight(dp(44));t.setBackground(shape(0xff273444,14));t.setOnClickListener(v->r.run());return t;}
+ void action(LinearLayout l,String s,Runnable r){gap(l,8);add(l,button(s,GREEN,r));}
+ static String money(long cents){return String.format(RU,"%,.2f ₽",cents/100.0).replace('\u00a0',' ');}
+ String day(LocalDate d){return d.format(DateTimeFormatter.ofPattern("d MMM yyyy",RU));}
+ long target(LocalDate d){return db.goal(d,prefs.getLong("default_goal",300000));}
+ void setPeriod(LocalDate a,LocalDate b){from=a;to=b;render();}
+ void render(){
+  LinearLayout shell=col();shell.setBackgroundColor(BG);shell.setPadding(dp(16),dp(12),dp(16),0);
+  LinearLayout title=row();title.addView(text("CourierHub",26,FG,true),new LinearLayout.LayoutParams(0,-2,1));title.addView(button("⚙",MUTED,()->{tab="Настройки";render();}));add(shell,title);gap(shell,12);
+  ScrollView scroll=new ScrollView(this);body=col();body.setPadding(0,0,0,dp(16));scroll.addView(body);shell.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+  switch(tab){case "Настройки":settings();break;case "Аналитика":analytics();break;case "История":history();break;default:dashboard();}
+  LinearLayout nav=row();for(String n:new String[]{"Главная","Аналитика","История","Настройки"}){TextView t=text(n,12,n.equals(tab)?GREEN:MUTED,true);t.setGravity(Gravity.CENTER);t.setPadding(0,dp(16),0,dp(16));t.setOnClickListener(v->{tab=n;render();});nav.addView(t,new LinearLayout.LayoutParams(0,-2,1));}add(shell,nav);setContentView(shell);
+ }
+ void filters(){
+  add(body,text(from.equals(to)?day(from):day(from)+" — "+day(to),17,FG,true));gap(body,8);HorizontalScrollView hs=new HorizontalScrollView(this);hs.setHorizontalScrollBarEnabled(false);LinearLayout r=row();LocalDate t=LocalDate.now();
+  String[] names={"Сегодня","Вчера","Эта неделя","Этот месяц","Дата","Период"};
+  Runnable[] acts={()->setPeriod(t,t),()->setPeriod(t.minusDays(1),t.minusDays(1)),()->setPeriod(t.with(DayOfWeek.MONDAY),t),()->setPeriod(t.withDayOfMonth(1),t),()->pick(from,d->setPeriod(d,d)),()->pick(from,a->pick(to,b->{if(b.isBefore(a))toast("Конец периода раньше начала");else setPeriod(a,b);}))};
+  for(int i=0;i<names.length;i++){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);p.rightMargin=dp(7);r.addView(button(names[i],FG,acts[i]),p);}hs.addView(r);add(body,hs);gap(body,12);
+ }
+ interface DateCb{void apply(LocalDate d);}
+ void pick(LocalDate initial,DateCb c){DatePickerDialog d=new DatePickerDialog(this,(v,y,m,n)->c.apply(LocalDate.of(y,m+1,n)),initial.getYear(),initial.getMonthValue()-1,initial.getDayOfMonth());d.getDatePicker().setMaxDate(System.currentTimeMillis());d.show();}
+ void bar(LinearLayout c,double ratio,int color){ProgressBar p=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);p.setMax(1000);p.setProgress((int)Math.max(0,Math.min(1000,ratio*1000)));p.setProgressTintList(ColorStateList.valueOf(color));add(c,p);}
+ void dashboard(){
+  filters();long m=db.sum(Store.MAG,from,to),w=db.sum(Store.WB,from,to),total=m+w;LinearLayout c=card(body);add(c,text("ЗАРАБОТАНО • "+(from.equals(to)?"ЗА ДЕНЬ":"ЗА ПЕРИОД"),12,MUTED,true));gap(c,6);add(c,text(money(total),39,FG,true));
+  if(from.equals(to)){long g=target(from);gap(c,12);LinearLayout r=row();r.addView(text("Цель "+money(g),15,FG,true),new LinearLayout.LayoutParams(0,-2,1));r.addView(button("Изменить",GREEN,()->amount("Цель на "+day(from),g,v->{if(v>0){db.goal(from,v);render();}else toast("Цель должна быть больше нуля");})));add(c,r);gap(c,8);bar(c,g>0?(double)total/g:0,GREEN);add(c,text(String.format(RU,"%.1f%% • %s",g>0?100.0*total/g:0,total>=g?"Цель выполнена":"Осталось "+money(g-total)),14,GREEN,true));}
+  provider(Store.MAG,m,RED);provider(Store.WB,w,PURPLE);
+  c=card(body);add(c,text("Синхронизация",18,FG,true));add(c,text(Collector.running==null?"Служба импорта выключена":prefs.getString("status","Ожидание данных"),14,MUTED,false));add(c,text(prefs.getBoolean("auto",false)?"Авто: каждые 5 минут при открытом CourierHub":"Авто выключено • пассивный импорт при просмотре отчётов",12,MUTED,false));
+  action(c,"↻ Обновить сейчас",()->{if(Collector.running==null)enable();else if(prefs.getString("pkg_magnit","").isEmpty()&&prefs.getString("pkg_wb","").isEmpty()){tab="Настройки";render();}else Collector.running.sync();});
+  action(c,"Подключить сервисы",()->{tab="Настройки";render();});add(body,text("Показаны только импортированные начисления. Отсутствие данных не означает нулевой доход.",12,MUTED,false));
+ }
+ void provider(String s,long v,int color){LinearLayout c=card(body);add(c,text("● "+label(s),16,color,true));gap(c,5);int count=db.count(s,from,to);add(c,text(count==0?"Нет данных":money(v),27,FG,true));long last=prefs.getLong("sync_"+s,0);String time=last==0?"Не синхронизировано":"Импорт: "+Instant.ofEpochMilli(last).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("dd.MM HH:mm"));add(c,text((s.equals(Store.WB)?count+" записей • ":"")+time,12,MUTED,false));action(c,"Открыть "+label(s),()->open(s));}
+ String label(String s){return s.equals(Store.MAG)?"Магнит Курьер":"WB Курьер";}
+ void analytics(){filters();long m=db.sum(Store.MAG,from,to),w=db.sum(Store.WB,from,to),total=m+w;LinearLayout c=card(body);add(c,text("Доход за период",15,MUTED,true));add(c,text(money(total),34,FG,true));gap(c,12);add(c,text("Магнит • "+money(m),16,RED,true));bar(c,total>0?(double)m/total:0,RED);gap(c,12);add(c,text("WB • "+money(w),16,PURPLE,true));bar(c,total>0?(double)w/total:0,PURPLE);List<String[]> list=db.days(from,to);c=card(body);add(c,text("Динамика по дням",18,FG,true));long max=1;for(String[] d:list)max=Math.max(max,Long.parseLong(d[1])+Long.parseLong(d[2]));if(list.isEmpty())add(c,text("Нет данных",14,MUTED,false));else{add(c,text("Среднее за день с данными: "+money(total/list.size()),14,GREEN,true));Collections.reverse(list);for(String[] d:list){long v=Long.parseLong(d[1])+Long.parseLong(d[2]);gap(c,8);add(c,text(d[0]+"  "+money(v),13,FG,false));bar(c,(double)v/max,GREEN);}}}
+ void history(){filters();List<String[]> list=db.days(from,to);if(list.isEmpty())add(card(body),text("Пока нет данных",16,MUTED,false));for(String[] d:list){LinearLayout c=card(body);long m=Long.parseLong(d[1]),w=Long.parseLong(d[2]);add(c,text(day(LocalDate.parse(d[0])),15,MUTED,true));add(c,text(money(m+w),26,FG,true));add(c,text("Магнит "+money(m)+" • WB "+money(w),13,MUTED,false));}action(body,"Внести исторический отчёт Магнита",()->pick(from,d->amount("Отчёт за "+day(d),0,v->{db.save(Store.MAG,new Parser.Entry("daily:"+d,d.toString(),v));render();})));}
+ void settings(){LinearLayout c=card(body);add(c,text("Подключение приложений",20,FG,true));add(c,text("Служба читает только выбранные пакеты. Без логинов, root и передачи данных.",14,MUTED,false));action(c,"Настроить службу импорта",this::enable);for(String s:new String[]{Store.MAG,Store.WB}){gap(c,12);add(c,text(label(s),16,s.equals(Store.MAG)?RED:PURPLE,true));add(c,text(prefs.getString("pkg_"+s,"Не выбран"),12,MUTED,false));action(c,"Выбрать приложение",()->choose(s));}
+ c=card(body);add(c,text("Автоматизация",19,FG,true));Switch sw=new Switch(this);sw.setText("Автосинхронизация каждые 5 минут");sw.setTextColor(FG);sw.setChecked(prefs.getBoolean("auto",false));sw.setOnCheckedChangeListener((v,on)->prefs.edit().putBoolean("auto",on).apply());add(c,sw);add(c,text("Только при открытом CourierHub и разблокированном экране. Если данные не распознаны, откройте отчёты вручную.",13,MUTED,false));
+ c=card(body);add(c,text("Дневная цель по умолчанию",19,FG,true));add(c,text(money(prefs.getLong("default_goal",300000)),28,GREEN,true));action(c,"Изменить цель",()->amount("Цель по умолчанию",prefs.getLong("default_goal",300000),v->{if(v>0){prefs.edit().putLong("default_goal",v).apply();render();}}));}
+ void enable(){startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));}
+ void open(String s){String p=prefs.getString("pkg_"+s,"");Intent i=getPackageManager().getLaunchIntentForPackage(p);if(i==null)choose(s);else startActivity(i);}
+ List<ResolveInfo> apps(){Intent i=new Intent(Intent.ACTION_MAIN);i.addCategory(Intent.CATEGORY_LAUNCHER);List<ResolveInfo> l=new ArrayList<>(getPackageManager().queryIntentActivities(i,0));l.sort(Comparator.comparing(x->x.loadLabel(getPackageManager()).toString(),String.CASE_INSENSITIVE_ORDER));return l;}
+ void detect(){for(ResolveInfo ri:apps()){String p=ri.activityInfo.packageName,l=ri.loadLabel(getPackageManager()).toString().toLowerCase(RU);if(l.contains("магнит")&&l.contains("курьер"))prefs.edit().putString("pkg_magnit",p).apply();if((l.contains("wb")||l.contains("wildberries")||l.contains("вб"))&&l.contains("курьер"))prefs.edit().putString("pkg_wb",p).apply();}}
+ void choose(String s){ArrayList<String> names=new ArrayList<>(),pkgs=new ArrayList<>();names.add("Не подключать");pkgs.add("");Set<String> seen=new HashSet<>();for(ResolveInfo r:apps()){String p=r.activityInfo.packageName;if(p.equals(getPackageName())||!seen.add(p))continue;names.add(r.loadLabel(getPackageManager())+"\n"+p);pkgs.add(p);}new AlertDialog.Builder(this).setTitle("Выбери "+label(s)).setItems(names.toArray(new String[0]),(d,n)->{String p=pkgs.get(n),other=prefs.getString("pkg_"+(s.equals(Store.MAG)?Store.WB:Store.MAG),"");if(!p.isEmpty()&&p.equals(other)){toast("Приложение уже подключено");return;}prefs.edit().putString("pkg_"+s,p).apply();render();}).setNegativeButton("Отмена",null).show();}
+ interface AmountCb{void apply(long v);}
+ void amount(String title,long old,AmountCb cb){EditText e=new EditText(this);e.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);e.setText(BigDecimal.valueOf(old,2).toPlainString());e.selectAll();new AlertDialog.Builder(this).setTitle(title).setView(e).setPositiveButton("Сохранить",(d,n)->{try{long v=new BigDecimal(e.getText().toString().replace(',','.')).movePointRight(2).longValueExact();if(v<0)throw new ArithmeticException();cb.apply(v);}catch(Exception ex){toast("Некорректная сумма");}}).setNegativeButton("Отмена",null).show();}
+ void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
+}
