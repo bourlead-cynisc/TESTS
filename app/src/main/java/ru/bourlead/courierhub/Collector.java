@@ -21,6 +21,9 @@ public final class Collector extends AccessibilityService {
     private final Map<String,String> passiveKnown=new HashMap<>();
     private long passiveWbTime=0;
     private boolean calendarOpened=false,observedTarget=false;
+    private int rangePhase=0,rangeAttempts=0;
+    private boolean rangeDone=false;
+    private long rangeStarted=0;
     private int launchRetries=0;
     private LocalDate lastMagDate=null;
     private LocalDate first,last,wanted;
@@ -74,6 +77,8 @@ public final class Collector extends AccessibilityService {
     private boolean collect(AccessibilityNodeInfo root,String source){
         List<String> lines=new ArrayList<>();flatten(root,lines,0);
         LocalDate today=LocalDate.now();Store db=Store.get(this);boolean ok=false;
+        Parser.Period period=source.equals(Store.MAG)?Parser.magnitPeriod(lines,today):Parser.wbPeriod(lines,today);
+        if(period!=null){db.savePeriod(source,period);if(period.first.equals(period.last)&&source.equals(Store.MAG))db.save(source,new Parser.Entry("daily:"+period.first,period.first.toString(),period.cents));ok=true;}
         if(source.equals(Store.MAG)){
             Parser.Entry entry=Parser.magnitReport(lines,today);
             if(entry!=null){db.save(source,entry);ok=true;}
@@ -82,11 +87,11 @@ public final class Collector extends AccessibilityService {
             boolean rows=false;for(String x:lines)if(Parser.ID.matcher(x).find()){rows=true;break;}
             if(header){passiveWbVerified=true;passiveWbTime=SystemClock.elapsedRealtime();}
             if(!header&&(!rows||SystemClock.elapsedRealtime()-passiveWbTime>120000)){passiveWbVerified=false;passiveKnown.clear();}
-            if(!passiveWbVerified)return false;
+            if(!passiveWbVerified){if(ok)prefs.edit().putLong("sync_"+source,System.currentTimeMillis()).apply();return ok;}
             List<Parser.Entry> items=Parser.wbPage(lines,today,passiveKnown,true);
             for(Parser.Entry e:items){db.save(source,e);passiveKnown.put(e.id,e.day);}
             if(rows)passiveWbTime=SystemClock.elapsedRealtime();
-            ok=!items.isEmpty();
+            ok=ok||!items.isEmpty();
         }
         if(ok)prefs.edit().putLong("sync_"+source,System.currentTimeMillis()).apply();
         return ok;
@@ -121,7 +126,7 @@ public final class Collector extends AccessibilityService {
         nextLaunch();
     }
     private void nextLaunch(){
-        started=SystemClock.elapsedRealtime();lastAction=0;wanted=last;wbVerified=false;calendarOpened=false;observedTarget=false;lastMagDate=null;launchRetries=0;previousPage="";unchanged=0;pages=0;
+        started=SystemClock.elapsedRealtime();lastAction=0;wanted=last;wbVerified=false;calendarOpened=false;observedTarget=false;lastMagDate=null;launchRetries=0;rangePhase=0;rangeAttempts=0;rangeDone=false;rangeStarted=started;previousPage="";unchanged=0;pages=0;
         if(!launch(prefs.getString("pkg_"+targets[stage],""))){warnings.add(targets[stage]+": не удалось открыть приложение");next();}
         else prefs.edit().putString("status","Синхронизация: "+(targets[stage].equals(Store.MAG)?"Магнит":"WB")).apply();
     }
@@ -154,7 +159,7 @@ public final class Collector extends AccessibilityService {
             return;
         }
         observedTarget=true;
-        if(history){historyStep(root,source,now);return;}
+        if(history){nativePeriodStep(root,source,now);return;}
         if(collect(root,source)){next();return;}
         if(now-started>18000){warnings.add(source+": данные не распознаны");next();return;}
         if(now-lastAction<2200)return;
@@ -164,6 +169,158 @@ public final class Collector extends AccessibilityService {
         }else{
             if(!clickLabel(root,"Баланс",0))clickLabel(root,"Профиль",0);
         }
+    }
+
+
+    private void saveRange(String source,Parser.Period p){
+        Store db=Store.get(this);db.savePeriod(source,p);
+        if(source.equals(Store.MAG)&&p.first.equals(p.last))db.save(source,new Parser.Entry("daily:"+p.first,p.first.toString(),p.cents));
+        imported.add(source+":period:"+p.first+":"+p.last);
+        prefs.edit().putLong("sync_"+source,System.currentTimeMillis()).putString("status","Подтверждён период "+p.first+" — "+p.last).apply();
+    }
+    private void nativePeriodStep(AccessibilityNodeInfo root,String source,long now){
+        if(now-lastAction<1600)return;
+        lastAction=now;
+        ArrayList<String> lines=new ArrayList<>();flatten(root,lines,0);
+        LocalDate today=LocalDate.now();boolean mag=source.equals(Store.MAG);
+        boolean magCalendar=mag&&Parser.has(lines,"Выберите период")&&Parser.has(lines,"Выбрать");
+        boolean magSheet=mag&&Parser.has(lines,"Выберите период")&&Parser.has(lines,"Задать другой период");
+        boolean wbCalendar=!mag&&(Parser.has(lines,"ВЫБЕРИТЕ ДИАПАЗОН ДАТ")||Parser.has(lines,"Выберите диапазон дат"));
+        boolean picker=magCalendar||wbCalendar;
+        if(!picker&&!magSheet){
+            Parser.Period p=mag?Parser.magnitPeriod(lines,today):Parser.wbPeriod(lines,today);
+            if(p!=null&&p.matches(first,last)){
+                saveRange(source,p);
+                if(!mag){
+                    for(Parser.Entry e:Parser.wbPage(lines,today,known,Parser.has(lines,"История операций"))){known.put(e.id,e.day);saveHistory(source,e);}
+                }
+                next();return;
+            }
+            if(mag&&first.equals(last)){
+                Parser.Entry e=Parser.magnitReport(lines,today);
+                if(e!=null&&e.day.equals(first.toString())){saveHistory(source,e);saveRange(source,new Parser.Period(first,last,e.cents));next();return;}
+            }
+        }
+        if(now-rangeStarted>240000||rangeAttempts>120){
+            warnings.add((mag?"Магнит":"WB")+": диапазон не подтверждён; выберите его вручную");next();return;
+        }
+        rangeAttempts++;
+        if(picker){
+            if(rangePhase<1||rangePhase>3)rangePhase=1;
+            if(rangePhase==1||rangePhase==2){
+                LocalDate target=rangePhase==1?first:last;
+                if(calendarDate(root,target,mag,lines)){rangePhase++;return;}
+                prefs.edit().putString("status","Календарь "+(mag?"Магнит":"WB")+" • ищем "+target).apply();return;
+            }
+            if(rangePhase==3){
+                if(!mag){
+                    boolean verified=false;
+                    for(String x:lines){LocalDate[] r=Parser.range(x,today);if(r!=null&&r[0].equals(first)&&r[1].equals(last)){verified=true;break;}}
+                    if(!verified){
+                        // If picker exposes an unexpected selection, restart endpoints, never assume.
+                        rangePhase=1;return;
+                    }
+                }
+                if(clickOrTap(root,mag?"Выбрать":"OK")||(!mag&&clickOrTap(root,"ОК"))){rangePhase=4;return;}
+            }
+            return;
+        }
+        if(magSheet){
+            String preset=null;
+            if(first.equals(today)&&last.equals(today))preset="Сегодня";
+            else if(first.equals(today.with(DayOfWeek.MONDAY))&&last.equals(today))preset="Текущая неделя";
+            else if(first.equals(today.withDayOfMonth(1))&&last.equals(today))preset="Текущий месяц";
+            // Current-week/month preset may include future days; only accept the returned exact date range.
+            if(rangePhase==0&&preset!=null&&clickOrTap(root,preset)){rangePhase=4;return;}
+            if(clickOrTap(root,"Задать другой период")){rangePhase=1;return;}
+            return;
+        }
+        if(rangePhase==4){
+            // Wait for the new report; if not confirmed, reopen using the custom range.
+            if(rangeAttempts%3!=0)return;
+            rangePhase=0;
+        }
+        if(mag){
+            if(Parser.has(lines,"Отчеты")||Parser.has(lines,"Отчёты")||Parser.has(lines,"Выбранный период")){
+                if(!openMagCalendar(root,lines))prefs.edit().putString("status","Магнит: кнопка календаря недоступна").apply();
+            }else if(!clickOrTap(root,"Отчёты"))clickOrTap(root,"Отчеты");
+        }else{
+            if(Parser.has(lines,"Баланс")){
+                if(!openWbCalendar(root,lines)&&!scrollHistory(root,0,true)&&!swipeHistory(root,true))
+                    prefs.edit().putString("status","WB: фильтр периода недоступен").apply();
+            }else if(!clickOrTap(root,"Баланс"))clickOrTap(root,"Профиль");
+        }
+    }
+    private boolean clickOrTap(AccessibilityNodeInfo root,String label){
+        if(clickLabel(root,label,0))return true;
+        ArrayList<Rect> rs=new ArrayList<>();findRects(root,label,rs,0);
+        if(rs.size()==1){Rect r=rs.get(0);return tap(r.centerX(),r.centerY());}return false;
+    }
+    private boolean openWbCalendar(AccessibilityNodeInfo root,List<String> lines){
+        for(String x:lines){
+            String z=Parser.clean(x);
+            if(z.toLowerCase(Locale.ROOT).startsWith("за ")&&!z.toLowerCase(Locale.ROOT).startsWith("за задание")&&z.length()<70)
+                if(clickOrTap(root,z))return true;
+        }
+        return false;
+    }
+    private boolean openMagCalendar(AccessibilityNodeInfo root,List<String> lines){
+        for(String label:new String[]{"Календарь","Выбрать период","Выбрать дату","Выбор даты","Открыть календарь"})if(clickOrTap(root,label))return true;
+        // Calendar icon is in the right side of the verified summary card, aligned to the total.
+        if(!Parser.has(lines,"Отчеты")&&!Parser.has(lines,"Отчёты")&&!Parser.has(lines,"Выбранный период"))return false;
+        for(String raw:lines){
+            if(Parser.money(raw)==null)continue;
+            ArrayList<Rect> rr=new ArrayList<>();findRects(root,Parser.clean(raw),rr,0);
+            Rect screen=new Rect();root.getBoundsInScreen(screen);
+            if(rr.size()==1){Rect r=rr.get(0);if(r.centerX()<screen.left+screen.width()*0.72&&r.centerY()<screen.top+screen.height()*0.50)
+                return tap(screen.left+screen.width()*0.87f,r.centerY()-r.height()*0.18f);}
+            break;
+        }
+        return false;
+    }
+    private static final class NodeRect{
+        final String text;final Rect rect;
+        NodeRect(String text,Rect rect){this.text=text;this.rect=rect;}
+    }
+    private static void nodes(AccessibilityNodeInfo n,List<NodeRect> list,int depth){
+        if(n==null||depth>45||!n.isVisibleToUser())return;
+        CharSequence t=n.getText();
+        if(t!=null){Rect r=new Rect();n.getBoundsInScreen(r);if(!r.isEmpty())list.add(new NodeRect(Parser.clean(t.toString()),r));}
+        for(int i=0;i<n.getChildCount();i++)nodes(n.getChild(i),list,depth+1);
+    }
+    private boolean calendarDate(AccessibilityNodeInfo root,LocalDate target,boolean mag,List<String> lines){
+        if(clickFullDate(root,target,0))return true;
+        List<NodeRect> all=new ArrayList<>();nodes(root,all,0);all.sort(Comparator.comparingInt(n->n.rect.centerY()));
+        List<NodeRect> headers=new ArrayList<>();
+        for(NodeRect n:all)if(Parser.monthHeader(n.text,LocalDate.now())!=null)headers.add(n);
+        YearMonth desired=YearMonth.from(target);NodeRect matched=null;int below=Integer.MAX_VALUE;
+        for(int i=0;i<headers.size();i++){
+            NodeRect n=headers.get(i);
+            if(desired.equals(Parser.monthHeader(n.text,LocalDate.now()))){matched=n;if(i+1<headers.size())below=headers.get(i+1).rect.top;break;}
+        }
+        if(matched!=null){
+            List<NodeRect> candidates=new ArrayList<>();
+            for(NodeRect n:all)if(n.text.equals(String.valueOf(target.getDayOfMonth()))&&n.rect.centerY()>matched.rect.bottom&&n.rect.centerY()<below)candidates.add(n);
+            if(candidates.size()==1){Rect r=candidates.get(0).rect;return tap(r.centerX(),r.centerY());}
+            if(!mag)return false;
+            return calendarSwipe(root,true);
+        }
+        if(headers.isEmpty())return false;
+        YearMonth shown=Parser.monthHeader(headers.get(0).text,LocalDate.now());
+        if(mag){
+            YearMonth end=Parser.monthHeader(headers.get(headers.size()-1).text,LocalDate.now());
+            return calendarSwipe(root,desired.isBefore(shown)||!desired.isAfter(end));
+        }
+        boolean prev=desired.isBefore(shown);
+        for(String label:prev?new String[]{"Предыдущий месяц","Перейти к предыдущему месяцу","Previous month"}:new String[]{"Следующий месяц","Перейти к следующему месяцу","Next month"})if(clickOrTap(root,label))return true;
+        // WB native range dialog: arrow controls share the month header's baseline.
+        Rect h=headers.get(0).rect,screen=new Rect();root.getBoundsInScreen(screen);
+        return tap(screen.left+screen.width()*(prev?0.69f:0.815f),h.centerY());
+    }
+    private boolean calendarSwipe(AccessibilityNodeInfo root,boolean earlier){
+        Rect r=new Rect();root.getBoundsInScreen(r);float x=r.centerX(),top=r.top+r.height()*0.32f,bottom=r.top+r.height()*0.75f;
+        Path p=new Path();p.moveTo(x,earlier?top:bottom);p.lineTo(x,earlier?bottom:top);
+        return dispatchGesture(new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(p,0,500)).build(),null,null);
     }
 
     private void saveHistory(String source,Parser.Entry e){
