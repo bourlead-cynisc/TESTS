@@ -2,6 +2,9 @@ package ru.bourlead.courierhub;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.accessibilityservice.GestureDescription;
+import android.graphics.Path;
+import android.graphics.Rect;
 import android.app.KeyguardManager;
 import android.content.*;
 import android.os.*;
@@ -14,7 +17,12 @@ public final class Collector extends AccessibilityService {
     static final String PREF="hub";
     private SharedPreferences prefs;
     private final Handler h=new Handler(Looper.getMainLooper());
-    private boolean active=false,history=false,wbVerified=false;
+    private boolean active=false,history=false,wbVerified=false,passiveWbVerified=false;
+    private final Map<String,String> passiveKnown=new HashMap<>();
+    private long passiveWbTime=0;
+    private boolean calendarOpened=false;
+    private int launchRetries=0;
+    private LocalDate lastMagDate=null;
     private LocalDate first,last,wanted;
     private final Map<String,String> known=new HashMap<>();
     private final Set<String> imported=new HashSet<>();
@@ -70,8 +78,14 @@ public final class Collector extends AccessibilityService {
             Parser.Entry entry=Parser.magnitReport(lines,today);
             if(entry!=null){db.save(source,entry);ok=true;}
         }else{
-            List<Parser.Entry> items=Parser.wb(lines,today);
-            for(Parser.Entry e:items)db.save(source,e);
+            boolean header=Parser.has(lines,"История операций");
+            boolean rows=false;for(String x:lines)if(Parser.ID.matcher(x).find()){rows=true;break;}
+            if(header){passiveWbVerified=true;passiveWbTime=SystemClock.elapsedRealtime();}
+            if(!header&&(!rows||SystemClock.elapsedRealtime()-passiveWbTime>120000)){passiveWbVerified=false;passiveKnown.clear();}
+            if(!passiveWbVerified)return false;
+            List<Parser.Entry> items=Parser.wbPage(lines,today,passiveKnown,true);
+            for(Parser.Entry e:items){db.save(source,e);passiveKnown.put(e.id,e.day);}
+            if(rows)passiveWbTime=SystemClock.elapsedRealtime();
             ok=!items.isEmpty();
         }
         if(ok)prefs.edit().putLong("sync_"+source,System.currentTimeMillis()).apply();
@@ -95,18 +109,20 @@ public final class Collector extends AccessibilityService {
     void stop(){if(active){abort("Импорт остановлен пользователем");}}
     boolean busy(){return active;}
     private void begin(boolean historical,LocalDate a,LocalDate b){
-        if(active||!onDashboard())return;
+        if(active){return;}
+        if(!unlocked()){prefs.edit().putString("status","Не удалось начать: разблокируйте экран").apply();return;}
+        if(!MainActivity.visible){prefs.edit().putString("status","Не удалось начать: откройте CourierHub").apply();return;}
         if(a.isAfter(b)||b.isAfter(LocalDate.now()))return;
         history=historical;first=a;last=b;imported.clear();known.clear();warnings.clear();missed=0;
         ArrayList<String> l=new ArrayList<>();
         for(String s:new String[]{Store.MAG,Store.WB})if(!prefs.getString("pkg_"+s,"").isEmpty())l.add(s);
-        if(l.isEmpty())return;
+        if(l.isEmpty()){prefs.edit().putString("status","Не выбраны курьерские приложения").apply();return;}
         targets=l.toArray(new String[0]);stage=0;active=true;prefs.edit().putBoolean("import_running",true).apply();lastAuto=SystemClock.elapsedRealtime();
         nextLaunch();
     }
     private void nextLaunch(){
-        started=SystemClock.elapsedRealtime();lastAction=0;wanted=last;wbVerified=false;previousPage="";unchanged=0;pages=0;
-        if(!launch(prefs.getString("pkg_"+targets[stage],""))){abort("Не удалось открыть приложение");}
+        started=SystemClock.elapsedRealtime();lastAction=0;wanted=last;wbVerified=false;calendarOpened=false;lastMagDate=null;launchRetries=0;previousPage="";unchanged=0;pages=0;
+        if(!launch(prefs.getString("pkg_"+targets[stage],""))){warnings.add(targets[stage]+": не удалось открыть приложение");next();}
         else prefs.edit().putString("status","Синхронизация: "+(targets[stage].equals(Store.MAG)?"Магнит":"WB")).apply();
     }
     private void abort(String reason){active=false;prefs.edit().putString("status",reason).putBoolean("import_running",false).apply();}
@@ -131,7 +147,9 @@ public final class Collector extends AccessibilityService {
         long now=SystemClock.elapsedRealtime();String source=targets[stage];String p=prefs.getString("pkg_"+source,"");
         AccessibilityNodeInfo root=getRootInActiveWindow();String actual=pkg(root);
         if(!actual.equals(p)){
-            if(actual.equals(getPackageName())&&now-started>2500)abort("Импорт остановлен пользователем");else if(now-started>5000)abort("Синхронизация остановлена: другой экран");
+            if(actual.equals(getPackageName())&&now-started>7000&&launchRetries==0){launchRetries++;launch(p);started=now;return;}
+            if(now-started>12000){warnings.add(source+": экран приложения не открылся");next();}
+            else if(!actual.isEmpty()&&!actual.equals(getPackageName())&&now-started>4000){abort("Импорт остановлен: открыт другой экран");}
             return;
         }
         if(history){historyStep(root,source,now);return;}
@@ -159,14 +177,14 @@ public final class Collector extends AccessibilityService {
         lastAction=now;
         ArrayList<String> lines=new ArrayList<>();flatten(root,lines,0);
         if(source.equals(Store.MAG)){
-            if(!Parser.has(lines,"Отчеты")&&!Parser.has(lines,"Отчёты")){
+            if(!calendarOpened&&!Parser.has(lines,"Отчеты")&&!Parser.has(lines,"Отчёты")){
                 if(now-started>25000){warnings.add("Магнит: отчёты не открылись");next();return;}
                 if(!clickLabel(root,"Отчёты",0))clickLabel(root,"Отчеты",0);
                 return;
             }
             Parser.Entry entry=Parser.magnitReport(lines,LocalDate.now());
             LocalDate current=entry==null?null:LocalDate.parse(entry.day);
-            if(entry!=null)saveHistory(source,entry);
+            if(entry!=null){saveHistory(source,entry);lastMagDate=current;calendarOpened=false;}
             if(wanted.isBefore(first)){next();return;}
             if(wanted.equals(current)){
                 wanted=wanted.minusDays(1);started=now;unchanged=0;
@@ -177,13 +195,14 @@ public final class Collector extends AccessibilityService {
             }
             // Never infer a saved date from a click alone. The following report must show the expected date.
             boolean clicked=false;
-            if(current!=null&&current.with(DayOfWeek.MONDAY).equals(wanted.with(DayOfWeek.MONDAY)))
+            if(!calendarOpened&&lastMagDate!=null&&lastMagDate.with(DayOfWeek.MONDAY).equals(wanted.with(DayOfWeek.MONDAY)))
                 clicked=clickWeekDay(root,wanted);
             if(!clicked)clicked=clickFullDate(root,wanted,0);
-            if(!clicked){
-                for(String label:new String[]{"Календарь","Выбрать дату","Выбор даты","Открыть календарь"})if(clickLabel(root,label,0)){clicked=true;break;}
+            if(!clicked&&calendarOpened)clicked=moveCalendar(root,wanted,lines);
+            if(!clicked&&!calendarOpened){
+                for(String label:new String[]{"Календарь","Выбрать дату","Выбор даты","Открыть календарь"})if(clickLabel(root,label,0)){clicked=true;calendarOpened=true;break;}
+                if(!clicked&&entry!=null){clicked=openCalendarByTotal(root,entry);calendarOpened=clicked;}
             }
-            if(!clicked)clicked=moveCalendar(root,wanted,lines);
             unchanged++;
             return;
         }
@@ -192,7 +211,7 @@ public final class Collector extends AccessibilityService {
             else{
                 if(now-started>25000){warnings.add("WB: история не открылась");next();return;}
                 boolean rows=false;for(String x:lines)if(Parser.ID.matcher(x).find()){rows=true;break;}
-                if(rows&&scrollHistory(root,0,true))return;
+                if(rows&&(scrollHistory(root,0,true)||swipeHistory(root,true)))return;
                 if(!clickLabel(root,"Баланс",0))clickLabel(root,"Профиль",0);
                 return;
             }
@@ -215,7 +234,7 @@ public final class Collector extends AccessibilityService {
         if(unchanged>=3||pages>=1200||now-started>1800000){
             warnings.add("WB: достигнут предел видимой истории, полнота не подтверждена");next();return;
         }
-        if(!scrollHistory(root,0,false)){
+        if(!scrollHistory(root,0,false)&&!swipeHistory(root,false)){
             warnings.add("WB: дальнейшая прокрутка недоступна");next();return;
         }
         pages++;
@@ -235,9 +254,13 @@ public final class Collector extends AccessibilityService {
         for(int i=0;i<n.getChildCount();i++)if(clickFullDate(n.getChild(i),target,depth+1))return true;
         return false;
     }
-    private static boolean clickWeekDay(AccessibilityNodeInfo root,LocalDate date){
+    private boolean clickWeekDay(AccessibilityNodeInfo root,LocalDate date){
         String[] weekdays={"Пн","Вт","Ср","Чт","Пт","Сб","Вс"};
-        return weekNode(root,weekdays[date.getDayOfWeek().getValue()-1],String.valueOf(date.getDayOfMonth()),0);
+        String wd=weekdays[date.getDayOfWeek().getValue()-1],num=String.valueOf(date.getDayOfMonth());
+        if(weekNode(root,wd,num,0))return true;
+        ArrayList<Rect> days=new ArrayList<>(),nums=new ArrayList<>();findRects(root,wd,days,0);findRects(root,num,nums,0);
+        for(Rect a:days)for(Rect b:nums)if(Math.abs(a.centerX()-b.centerX())<Math.max(a.width(),b.width())&&b.centerY()>a.centerY()&&b.centerY()-a.centerY()<a.height()*4){return tap(b.centerX(),b.centerY());}
+        return false;
     }
     private static boolean weekNode(AccessibilityNodeInfo n,String weekday,String number,int depth){
         if(n==null||depth>40||!n.isVisibleToUser())return false;
@@ -282,6 +305,39 @@ public final class Collector extends AccessibilityService {
         for(AccessibilityNodeInfo.AccessibilityAction a:n.getActionList())
             if(a.getId()==(up?AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.getId():AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.getId())&&n.performAction(a.getId()))return true;
         return n.performAction(up?AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD:AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+    }
+
+
+    private static void findRects(AccessibilityNodeInfo n,String label,List<Rect> out,int depth){
+        if(n==null||depth>40||!n.isVisibleToUser())return;
+        if(n.getText()!=null&&Parser.clean(n.getText().toString()).equalsIgnoreCase(label)){
+            Rect r=new Rect();n.getBoundsInScreen(r);if(!r.isEmpty())out.add(r);
+        }
+        for(int i=0;i<n.getChildCount();i++)findRects(n.getChild(i),label,out,depth+1);
+    }
+    private boolean tap(float x,float y){Path p=new Path();p.moveTo(x,y);return dispatchGesture(new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(p,0,70)).build(),null,null);}
+    private boolean openCalendarByTotal(AccessibilityNodeInfo root,Parser.Entry entry){
+        // No blind screen-coordinate click. If the date has no accessible calendar control, use manual mode.
+        return false;
+    }
+    private boolean swipeHistory(AccessibilityNodeInfo root,boolean up){
+        ArrayList<Rect> rows=new ArrayList<>();transactionRects(root,rows,0);
+        if(rows.size()<2)return false;
+        rows.sort(Comparator.comparingInt(r->r.centerY()));
+        Rect a=rows.get(0),b=rows.get(rows.size()-1);
+        if(b.centerY()-a.centerY()<80)return false;
+        float x=b.centerX(),y1=b.centerY(),y2=a.centerY();
+        // Short swipe preserves overlap so undated rows can be anchored.
+        float distance=(y1-y2)*0.65f;
+        Path p=new Path();p.moveTo(x,up?y2:y1);p.lineTo(x,up?y2+distance:y1-distance);
+        return dispatchGesture(new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(p,0,400)).build(),null,null);
+    }
+    private static void transactionRects(AccessibilityNodeInfo n,List<Rect> out,int depth){
+        if(n==null||depth>40||!n.isVisibleToUser())return;
+        if(n.getText()!=null&&Parser.ID.matcher(n.getText().toString()).find()){
+            Rect r=new Rect();n.getBoundsInScreen(r);if(!r.isEmpty())out.add(r);
+        }
+        for(int i=0;i<n.getChildCount();i++)transactionRects(n.getChild(i),out,depth+1);
     }
 
     @Override public void onInterrupt(){if(prefs!=null)abort("Служба прервана");}
