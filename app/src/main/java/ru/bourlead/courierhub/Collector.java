@@ -21,7 +21,9 @@ public final class Collector extends AccessibilityService {
     private final Map<String,String> passiveKnown=new HashMap<>();
     private long passiveWbTime=0;
     private boolean calendarOpened=false,observedTarget=false;
-    private int rangePhase=0,rangeAttempts=0;
+    private int rangePhase=0,rangeAttempts=0,confirmAttempts=0;
+    private long confirmAt=0;
+    private boolean gesturePending=false;
     private boolean rangeDone=false;
     private Parser.Period activePeriod=null;
     private long rangeStarted=0;
@@ -127,7 +129,7 @@ public final class Collector extends AccessibilityService {
         nextLaunch();
     }
     private void nextLaunch(){
-        started=SystemClock.elapsedRealtime();lastAction=0;wanted=last;wbVerified=false;calendarOpened=false;observedTarget=false;lastMagDate=null;launchRetries=0;rangePhase=0;rangeAttempts=0;rangeDone=false;activePeriod=null;rangeStarted=started;previousPage="";unchanged=0;pages=0;
+        started=SystemClock.elapsedRealtime();lastAction=0;wanted=last;wbVerified=false;calendarOpened=false;observedTarget=false;lastMagDate=null;launchRetries=0;rangePhase=0;rangeAttempts=0;confirmAttempts=0;confirmAt=0;gesturePending=false;rangeDone=false;activePeriod=null;rangeStarted=started;previousPage="";unchanged=0;pages=0;
         if(!launch(prefs.getString("pkg_"+targets[stage],""))){warnings.add(targets[stage]+": не удалось открыть приложение");next();}
         else prefs.edit().putString("status","Синхронизация: "+(targets[stage].equals(Store.MAG)?"Магнит":"WB")).apply();
     }
@@ -182,11 +184,11 @@ public final class Collector extends AccessibilityService {
         prefs.edit().putLong("sync_"+source,System.currentTimeMillis()).putString("status","Подтверждён период "+p.first+" — "+p.last).apply();
     }
     private void nativePeriodStep(AccessibilityNodeInfo root,String source,long now){
-        if(now-lastAction<1600)return;
+        if(gesturePending||now-lastAction<1600)return;
         lastAction=now;
         ArrayList<String> lines=new ArrayList<>();flatten(root,lines,0);
         LocalDate today=LocalDate.now();boolean mag=source.equals(Store.MAG);
-        boolean magCalendar=mag&&Parser.has(lines,"Выберите период")&&Parser.has(lines,"Выбрать");
+        boolean magCalendar=mag&&Parser.has(lines,"Выберите период")&&(Parser.has(lines,"Выбрать")||Parser.has(lines,"Закрыть"))&&!Parser.has(lines,"Задать другой период");
         boolean magSheet=mag&&Parser.has(lines,"Выберите период")&&Parser.has(lines,"Задать другой период");
         boolean wbCalendar=!mag&&(Parser.has(lines,"ВЫБЕРИТЕ ДИАПАЗОН ДАТ")||Parser.has(lines,"Выберите диапазон дат"));
         boolean picker=magCalendar||wbCalendar;
@@ -212,8 +214,17 @@ public final class Collector extends AccessibilityService {
             warnings.add((mag?"Магнит":"WB")+": диапазон не подтверждён; выберите его вручную");next();return;
         }
         rangeAttempts++;
+        // Confirmation is terminal for this selection. Never reset to endpoint selection while the picker is closing.
+        if(rangePhase==4){
+            if(now-confirmAt<8500)return;
+            if(picker&&confirmAttempts<2){
+                if(confirmPicker(root,mag)){confirmAttempts++;confirmAt=now;return;}
+            }
+            if(now-confirmAt<18000)return;
+            warnings.add((mag?"Магнит":"WB")+": после подтверждения отчёт нужного периода не появился; импорт не заменён сегодняшним днём");next();return;
+        }
         if(picker){
-            if(rangePhase<1||rangePhase>3)rangePhase=1;
+            if(rangePhase==0)rangePhase=1;
             if(rangePhase==2&&!mag&&first.equals(last)){for(String x:lines){LocalDate[] r=Parser.range(x,today);if(r!=null&&r[0].equals(first)&&r[1].equals(last)){rangePhase=3;return;}}}
             if(rangePhase==1||rangePhase==2){
                 LocalDate target=rangePhase==1?first:last;
@@ -229,7 +240,7 @@ public final class Collector extends AccessibilityService {
                         rangePhase=1;return;
                     }
                 }
-                if(clickOrTap(root,mag?"Выбрать":"OK")||(!mag&&clickOrTap(root,"ОК"))){rangePhase=4;return;}
+                if(confirmPicker(root,mag)){rangePhase=4;confirmAt=now;confirmAttempts=1;prefs.edit().putString("status",(mag?"Магнит":"WB")+": подтверждаем "+first+" — "+last).apply();return;}
             }
             return;
         }
@@ -239,14 +250,9 @@ public final class Collector extends AccessibilityService {
             else if(first.equals(today.with(DayOfWeek.MONDAY))&&last.equals(today))preset="Текущая неделя";
             else if(first.equals(today.withDayOfMonth(1))&&last.equals(today))preset="Текущий месяц";
             // Current-week/month preset may include future days; only accept the returned exact date range.
-            if(rangePhase==0&&rangeAttempts<5&&preset!=null&&clickOrTap(root,preset)){rangePhase=4;return;}
+            if(rangePhase==0&&rangeAttempts<5&&preset!=null&&clickOrTap(root,preset)){rangePhase=4;confirmAt=now;confirmAttempts=2;return;}
             if(clickOrTap(root,"Задать другой период")){rangePhase=1;return;}
             return;
-        }
-        if(rangePhase==4){
-            // Wait for the new report; if not confirmed, reopen using the custom range.
-            if(rangeAttempts%3!=0)return;
-            rangePhase=0;
         }
         if(mag){
             if(Parser.has(lines,"Отчеты")||Parser.has(lines,"Отчёты")||Parser.has(lines,"Выбранный период")){
@@ -281,6 +287,34 @@ public final class Collector extends AccessibilityService {
         List<String> l=readLines(n);boolean found=false;
         for(String x:l)if(Parser.SLOT.matcher(x).matches()){found=true;break;}
         return found&&n.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+    }
+
+
+    private boolean confirmPicker(AccessibilityNodeInfo root,boolean mag){
+        List<String> l=readLines(root);
+        if(mag&&(!Parser.has(l,"Выберите период")||Parser.has(l,"Задать другой период")))return false;
+        if(!mag&&!Parser.has(l,"Выберите диапазон дат"))return false;
+        List<NodeRect> all=new ArrayList<>();nodes(root,all,0);
+        Rect bounds=new Rect();root.getBoundsInScreen(bounds);
+        Rect chosen=null,close=null;
+        for(NodeRect n:all){
+            if(mag?n.text.equalsIgnoreCase("Закрыть"):n.text.equalsIgnoreCase("Отмена"))close=n.rect;
+        }
+        for(NodeRect n:all){
+            boolean label=mag?n.text.equalsIgnoreCase("Выбрать"):n.text.equalsIgnoreCase("OK")||n.text.equalsIgnoreCase("ОК");
+            if(!label||n.rect.centerX()<=bounds.centerX())continue;
+            if(mag&&n.rect.centerY()<bounds.top+bounds.height()*0.80f)continue;
+            if(close!=null&&(n.rect.centerX()<=close.centerX()||Math.abs(n.rect.centerY()-close.centerY())>Math.max(n.rect.height(),close.height())))continue;
+            if(chosen==null||n.rect.centerY()>chosen.centerY())chosen=n.rect;
+        }
+        if(chosen!=null)return tap(chosen.centerX(),chosen.centerY());
+        // The known Magnit layout has "Закрыть" on the left of "Выбрать" at the same height.
+        // Fall back only if both calendar title and close button are actually visible.
+        if(mag&&close!=null&&close.centerY()>bounds.top+bounds.height()*0.80f){
+            float x=bounds.left+bounds.width()*0.875f;
+            if(x>close.right+8)return tap(x,close.centerY());
+        }
+        return false;
     }
 
     private boolean clickOrTap(AccessibilityNodeInfo root,String label){
@@ -508,7 +542,7 @@ public final class Collector extends AccessibilityService {
         }
         for(int i=0;i<n.getChildCount();i++)findRects(n.getChild(i),label,out,depth+1);
     }
-    private boolean tap(float x,float y){Path p=new Path();p.moveTo(x,y);return dispatchGesture(new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(p,0,70)).build(),null,null);}
+    private boolean tap(float x,float y){if(gesturePending)return false;Path p=new Path();p.moveTo(x,y);gesturePending=true;boolean sent=dispatchGesture(new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(p,0,100)).build(),new GestureResultCallback(){@Override public void onCompleted(GestureDescription g){gesturePending=false;}@Override public void onCancelled(GestureDescription g){gesturePending=false;prefs.edit().putString("status","Нажатие отменено Android; проверьте календарь").apply();}},h);if(!sent)gesturePending=false;return sent;}
     private boolean swipeHistory(AccessibilityNodeInfo root,boolean up){
         ArrayList<Rect> rows=new ArrayList<>();transactionRects(root,rows,0);
         if(rows.size()<2)return false;
