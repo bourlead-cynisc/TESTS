@@ -160,7 +160,8 @@ public final class Collector extends AccessibilityService {
         }
         observedTarget=true;
         if(history){nativePeriodStep(root,source,now);return;}
-        if(collect(root,source)){next();return;}
+        if(collect(root,source)){if(source.equals(Store.WB)||Parser.magnitReport(readLines(root),LocalDate.now())!=null&&Parser.magnitReport(readLines(root),LocalDate.now()).day.equals(LocalDate.now().toString())){next();return;}}
+        if(source.equals(Store.MAG)&&Parser.has(readLines(root),"Выбранный период")){history=true;first=LocalDate.now();last=first;nativePeriodStep(root,source,now);return;}
         if(now-started>18000){warnings.add(source+": данные не распознаны");next();return;}
         if(now-lastAction<2200)return;
         lastAction=now;
@@ -172,6 +173,7 @@ public final class Collector extends AccessibilityService {
     }
 
 
+    private static List<String> readLines(AccessibilityNodeInfo root){ArrayList<String> l=new ArrayList<>();flatten(root,l,0);return l;}
     private void saveRange(String source,Parser.Period p){
         Store db=Store.get(this);db.savePeriod(source,p);
         if(source.equals(Store.MAG)&&p.first.equals(p.last))db.save(source,new Parser.Entry("daily:"+p.first,p.first.toString(),p.cents));
@@ -187,12 +189,14 @@ public final class Collector extends AccessibilityService {
         boolean magSheet=mag&&Parser.has(lines,"Выберите период")&&Parser.has(lines,"Задать другой период");
         boolean wbCalendar=!mag&&(Parser.has(lines,"ВЫБЕРИТЕ ДИАПАЗОН ДАТ")||Parser.has(lines,"Выберите диапазон дат"));
         boolean picker=magCalendar||wbCalendar;
+        if(rangeDone&&!mag){historyStep(root,source,now);return;}
         if(!picker&&!magSheet){
             Parser.Period p=mag?Parser.magnitPeriod(lines,today):Parser.wbPeriod(lines,today);
             if(p!=null&&p.matches(first,last)){
                 saveRange(source,p);
                 if(!mag){
                     for(Parser.Entry e:Parser.wbPage(lines,today,known,Parser.has(lines,"История операций"))){known.put(e.id,e.day);saveHistory(source,e);}
+                    if(!first.equals(last)&&Parser.has(lines,"История операций")){rangeDone=true;wbVerified=true;started=now;lastAction=0;return;}
                 }
                 next();return;
             }
@@ -201,7 +205,7 @@ public final class Collector extends AccessibilityService {
                 if(e!=null&&e.day.equals(first.toString())){saveHistory(source,e);saveRange(source,new Parser.Period(first,last,e.cents));next();return;}
             }
         }
-        if(now-rangeStarted>240000||rangeAttempts>120){
+        if(now-rangeStarted>150000||rangeAttempts>85){
             warnings.add((mag?"Магнит":"WB")+": диапазон не подтверждён; выберите его вручную");next();return;
         }
         rangeAttempts++;
@@ -231,7 +235,7 @@ public final class Collector extends AccessibilityService {
             else if(first.equals(today.with(DayOfWeek.MONDAY))&&last.equals(today))preset="Текущая неделя";
             else if(first.equals(today.withDayOfMonth(1))&&last.equals(today))preset="Текущий месяц";
             // Current-week/month preset may include future days; only accept the returned exact date range.
-            if(rangePhase==0&&preset!=null&&clickOrTap(root,preset)){rangePhase=4;return;}
+            if(rangePhase==0&&rangeAttempts<5&&preset!=null&&clickOrTap(root,preset)){rangePhase=4;return;}
             if(clickOrTap(root,"Задать другой период")){rangePhase=1;return;}
             return;
         }
@@ -303,19 +307,19 @@ public final class Collector extends AccessibilityService {
             for(NodeRect n:all)if(n.text.equals(String.valueOf(target.getDayOfMonth()))&&n.rect.centerY()>matched.rect.bottom&&n.rect.centerY()<below)candidates.add(n);
             if(candidates.size()==1){Rect r=candidates.get(0).rect;return tap(r.centerX(),r.centerY());}
             if(!mag)return false;
-            return calendarSwipe(root,true);
+            calendarSwipe(root,true);return false;
         }
         if(headers.isEmpty())return false;
         YearMonth shown=Parser.monthHeader(headers.get(0).text,LocalDate.now());
         if(mag){
             YearMonth end=Parser.monthHeader(headers.get(headers.size()-1).text,LocalDate.now());
-            return calendarSwipe(root,desired.isBefore(shown)||!desired.isAfter(end));
+            calendarSwipe(root,desired.isBefore(shown)||!desired.isAfter(end));return false;
         }
         boolean prev=desired.isBefore(shown);
-        for(String label:prev?new String[]{"Предыдущий месяц","Перейти к предыдущему месяцу","Previous month"}:new String[]{"Следующий месяц","Перейти к следующему месяцу","Next month"})if(clickOrTap(root,label))return true;
+        for(String label:prev?new String[]{"Предыдущий месяц","Перейти к предыдущему месяцу","Previous month"}:new String[]{"Следующий месяц","Перейти к следующему месяцу","Next month"})if(clickOrTap(root,label))return false;
         // WB native range dialog: arrow controls share the month header's baseline.
         Rect h=headers.get(0).rect,screen=new Rect();root.getBoundsInScreen(screen);
-        return tap(screen.left+screen.width()*(prev?0.69f:0.815f),h.centerY());
+        tap(getResources().getDisplayMetrics().widthPixels*(prev?0.693f:0.816f),h.centerY());return false;
     }
     private boolean calendarSwipe(AccessibilityNodeInfo root,boolean earlier){
         Rect r=new Rect();root.getBoundsInScreen(r);float x=r.centerX(),top=r.top+r.height()*0.32f,bottom=r.top+r.height()*0.75f;
@@ -391,10 +395,10 @@ public final class Collector extends AccessibilityService {
         if(signature.equals(previousPage))unchanged++;else unchanged=0;
         previousPage=signature;
         if(unchanged>=3||pages>=1200||now-started>1800000){
-            warnings.add("WB: достигнут предел видимой истории, полнота не подтверждена");next();return;
+            warnings.add("WB: достигнут конец или предел истории; детализация может быть неполной");next();return;
         }
         if(!swipeHistory(root,false)&&!scrollHistory(root,0,false)){
-            warnings.add("WB: дальнейшая прокрутка недоступна");next();return;
+            warnings.add("WB: итог подтверждён, детализация может быть неполной");next();return;
         }
         pages++;
     }
