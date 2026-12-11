@@ -115,7 +115,7 @@ public final class Collector extends AccessibilityService {
         if(source==null)return;
         AccessibilityNodeInfo root=getRootInActiveWindow();
         long now=SystemClock.elapsedRealtime();
-        if(p.equals(pkg(root))&&now-lastPassiveRead>=1000){lastPassiveRead=now;List<String> l=readLines(root);String signature=p+"\u001f"+String.join("\u001f",l);if(!signature.equals(lastPassiveScreen)){lastPassiveScreen=signature;collect(root,source);}}
+        if(p.equals(pkg(root))&&now-lastPassiveRead>=1000){lastPassiveRead=now;List<String> l=readLines(root);String signature=p+"\u001f"+LocalDate.now()+"\u001f"+String.join("\u001f",l);if(!signature.equals(lastPassiveScreen)){collect(root,source);lastPassiveScreen=signature;}}
         }catch(RuntimeException ex){recover(ex);}
     }
     private boolean launch(String p){
@@ -580,6 +580,6 @@ public final class Collector extends AccessibilityService {
 
     @Override public void onInterrupt(){if(active)pause("Android прервал импорт. Можно продолжить.");}
     @Override public boolean onUnbind(Intent intent){if(active)pause("Служба отключена. Импорт сохранён.");return super.onUnbind(intent);}
-    @Override public void onTaskRemoved(Intent rootIntent){if(active)pause("Окно закрыто. Импорт можно продолжить.");super.onTaskRemoved(rootIntent);}
+    @Override public void onTaskRemoved(Intent rootIntent){/* The service is managed by Android, not by the activity task. */super.onTaskRemoved(rootIntent);}
     @Override public void onDestroy(){if(active)pause("Служба остановлена. Импорт можно продолжить.");h.removeCallbacksAndMessages(null);if(prefs!=null)prefs.unregisterOnSharedPreferenceChangeListener(listener);if(running==this)running=null;super.onDestroy();}
 }
