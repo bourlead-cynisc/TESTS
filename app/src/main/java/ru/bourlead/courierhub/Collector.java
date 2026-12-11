@@ -19,7 +19,9 @@ public final class Collector extends AccessibilityService {
     private final Handler h=new Handler(Looper.getMainLooper());
     private boolean active=false,history=false,wbVerified=false,passiveWbVerified=false;
     private final Map<String,String> passiveKnown=new HashMap<>();
-    private long passiveWbTime=0;
+    private long passiveWbTime=0,lastPassiveRead=0;
+    private String lastPassiveScreen="";
+    private int failures=0;
     private boolean calendarOpened=false,observedTarget=false;
     private int rangePhase=0,rangeAttempts=0,confirmAttempts=0;
     private long confirmAt=0;
@@ -40,18 +42,23 @@ public final class Collector extends AccessibilityService {
     private int stage=0;
     private long started=0,lastAction=0,lastAuto=0;
     private final Runnable ticker=new Runnable(){public void run(){
+        try {
+        if(prefs==null)return;
         if(active)step();
-        else if(prefs.getBoolean("auto",false)&&SystemClock.elapsedRealtime()-lastAuto>=300000&&onDashboard()){
+        else if(!prefs.getBoolean("resume_pending",false)&&prefs.getBoolean("auto",false)&&SystemClock.elapsedRealtime()-lastAuto>=300000&&onDashboard()){
             lastAuto=SystemClock.elapsedRealtime();
             if(prefs.getBoolean("refresh_history",false)&&lastAuto-historyRefresh>=3600000){historyRefresh=lastAuto;importHistory(LocalDate.now().minusDays(2),LocalDate.now());}else sync();
         }
-        h.postDelayed(this,active?900:5000);
+        failures=0;
+        }catch(RuntimeException e){recover(e);}
+        finally{if(running==Collector.this)h.postDelayed(this,active?900:5000);}
     }};
-    private final SharedPreferences.OnSharedPreferenceChangeListener listener=(p,k)->{if(k.startsWith("pkg_"))configure();};
+    private final SharedPreferences.OnSharedPreferenceChangeListener listener=(p,k)->{if(k!=null&&k.startsWith("pkg_"))try{configure();}catch(RuntimeException e){recover(e);}};
     @Override protected void onServiceConnected(){
         running=this;prefs=getSharedPreferences(PREF,MODE_PRIVATE);
-        prefs.registerOnSharedPreferenceChangeListener(listener);
-        configure();h.removeCallbacks(ticker);h.post(ticker);
+        prefs.unregisterOnSharedPreferenceChangeListener(listener);prefs.registerOnSharedPreferenceChangeListener(listener);
+        if(prefs.getBoolean("import_running",false)){prefs.edit().putBoolean("import_running",false).putBoolean("resume_pending",true).putString("status","Служба восстановлена. Сохранённые данные доступны; продолжите импорт.").commit();}
+        try{configure();}catch(RuntimeException e){recover(e);}h.removeCallbacks(ticker);h.post(ticker);
     }
     private void configure(){
         AccessibilityServiceInfo info=getServiceInfo();
@@ -81,7 +88,7 @@ public final class Collector extends AccessibilityService {
         List<String> lines=new ArrayList<>();flatten(root,lines,0);
         LocalDate today=LocalDate.now();Store db=Store.get(this);boolean ok=false;
         Parser.Period period=source.equals(Store.MAG)?Parser.magnitPeriod(lines,today):Parser.wbPeriod(lines,today);
-        if(period!=null){db.savePeriod(source,period);if(source.equals(Store.MAG))for(Parser.Entry d:Parser.magnitCompleteDays(lines,period.first,period.last))db.save(source,d);if(period.first.equals(period.last)&&source.equals(Store.MAG))db.save(source,new Parser.Entry("daily:"+period.first,period.first.toString(),period.cents));ok=true;}
+        if(period!=null){db.savePeriod(source,period);if(source.equals(Store.MAG))for(Parser.Entry d:Parser.magnitCompleteDays(lines,period.first,period.last))db.saveDerived(source,d);if(period.first.equals(period.last)&&source.equals(Store.MAG))db.save(source,new Parser.Entry("daily:"+period.first,period.first.toString(),period.cents));ok=true;}
         if(source.equals(Store.MAG)){
             Parser.Entry entry=Parser.magnitReport(lines,today);
             if(entry!=null){db.save(source,entry);ok=true;}
@@ -92,7 +99,8 @@ public final class Collector extends AccessibilityService {
             if(!header&&(!rows||SystemClock.elapsedRealtime()-passiveWbTime>120000)){passiveWbVerified=false;passiveKnown.clear();}
             if(!passiveWbVerified){if(ok)prefs.edit().putLong("sync_"+source,System.currentTimeMillis()).apply();return ok;}
             List<Parser.Entry> items=Parser.wbPage(lines,today,passiveKnown,true);
-            for(Parser.Entry e:items){db.save(source,e);passiveKnown.put(e.id,e.day);}
+            for(Parser.Entry e:items){db.saveWb(e);if(!e.inferred)passiveKnown.put(e.id,e.day);}
+            if(passiveKnown.size()>5000)passiveKnown.clear();
             if(rows)passiveWbTime=SystemClock.elapsedRealtime();
             ok=ok||!items.isEmpty();
         }
@@ -100,12 +108,15 @@ public final class Collector extends AccessibilityService {
         return ok;
     }
     @Override public void onAccessibilityEvent(AccessibilityEvent e){
-        if(prefs==null||e==null||e.getPackageName()==null||!unlocked())return;
+        try{
+        if(prefs==null||e==null||e.getPackageName()==null||!unlocked()||active)return;
         String p=e.getPackageName().toString();
         String source=p.equals(prefs.getString("pkg_magnit",""))?Store.MAG:p.equals(prefs.getString("pkg_wb",""))?Store.WB:null;
         if(source==null)return;
         AccessibilityNodeInfo root=getRootInActiveWindow();
-        if(!active&&p.equals(pkg(root)))collect(root,source);
+        long now=SystemClock.elapsedRealtime();
+        if(p.equals(pkg(root))&&now-lastPassiveRead>=1000){lastPassiveRead=now;List<String> l=readLines(root);String signature=p+"\u001f"+String.join("\u001f",l);if(!signature.equals(lastPassiveScreen)){lastPassiveScreen=signature;collect(root,source);}}
+        }catch(RuntimeException ex){recover(ex);}
     }
     private boolean launch(String p){
         Intent i=getPackageManager().getLaunchIntentForPackage(p);
@@ -114,7 +125,10 @@ public final class Collector extends AccessibilityService {
     }
     void sync(){begin(false,LocalDate.now(),LocalDate.now());}
     void importHistory(LocalDate a,LocalDate b){begin(true,a,b);}
-    void stop(){if(active){abort("Импорт остановлен пользователем");}}
+    void stop(){abort("Импорт остановлен пользователем");}
+    void resumeImport(){if(active)return;try{LocalDate a=LocalDate.parse(prefs.getString("pending_from","")),b=LocalDate.parse(prefs.getString("pending_to",""));begin(prefs.getBoolean("pending_history",true),a,b);}catch(RuntimeException ex){recover(ex);}}
+    private void recover(RuntimeException ex){android.util.Log.e("CourierHub","Import service error",ex);failures++;gesturePending=false;if(active)pause("Импорт прерван: "+ex.getClass().getSimpleName());else if(prefs!=null&&failures<=3)prefs.edit().putString("service_error",ex.getClass().getSimpleName()).apply();}
+    private void pause(String reason){boolean wasActive=active;active=false;gesturePending=false;if(prefs!=null)prefs.edit().putString("status",reason).putBoolean("import_running",false).putBoolean("resume_pending",wasActive||prefs.getBoolean("resume_pending",false)).commit();}
     boolean busy(){return active;}
     private void begin(boolean historical,LocalDate a,LocalDate b){
         if(active){return;}
@@ -125,7 +139,7 @@ public final class Collector extends AccessibilityService {
         ArrayList<String> l=new ArrayList<>();
         for(String s:new String[]{Store.MAG,Store.WB})if(!prefs.getString("pkg_"+s,"").isEmpty())l.add(s);
         if(l.isEmpty()){prefs.edit().putString("status","Не выбраны курьерские приложения").apply();return;}
-        targets=l.toArray(new String[0]);stage=0;active=true;prefs.edit().putBoolean("import_running",true).apply();lastAuto=SystemClock.elapsedRealtime();
+        targets=l.toArray(new String[0]);stage=0;active=true;prefs.edit().putBoolean("import_running",true).putBoolean("resume_pending",false).putBoolean("pending_history",historical).putString("pending_from",a.toString()).putString("pending_to",b.toString()).commit();lastAuto=SystemClock.elapsedRealtime();
         nextLaunch();
     }
     private void nextLaunch(){
@@ -133,7 +147,7 @@ public final class Collector extends AccessibilityService {
         if(!launch(prefs.getString("pkg_"+targets[stage],""))){warnings.add(targets[stage]+": не удалось открыть приложение");next();}
         else prefs.edit().putString("status","Синхронизация: "+(targets[stage].equals(Store.MAG)?"Магнит":"WB")).apply();
     }
-    private void abort(String reason){active=false;prefs.edit().putString("status",reason).putBoolean("import_running",false).apply();}
+    private void abort(String reason){active=false;gesturePending=false;if(prefs!=null)prefs.edit().putString("status",reason).putBoolean("import_running",false).putBoolean("resume_pending",false).commit();}
     private void next(){
         stage++;
         if(stage>=targets.length){
@@ -151,14 +165,14 @@ public final class Collector extends AccessibilityService {
         return false;
     }
     private void step(){
-        if(!unlocked()){abort("Пауза: экран заблокирован");return;}
+        if(!unlocked()){pause("Пауза: экран заблокирован. Можно продолжить импорт.");return;}
         long now=SystemClock.elapsedRealtime();String source=targets[stage];String p=prefs.getString("pkg_"+source,"");
         AccessibilityNodeInfo root=getRootInActiveWindow();String actual=pkg(root);
         if(!actual.equals(p)){
-            if(actual.equals(getPackageName())&&observedTarget){abort("Импорт остановлен пользователем");return;}
+            if(actual.equals(getPackageName())&&observedTarget){pause("Импорт приостановлен. Можно продолжить.");return;}
             if(actual.equals(getPackageName())&&now-started>7000&&launchRetries==0){launchRetries++;launch(p);started=now;return;}
             if(now-started>12000){warnings.add(source+": экран приложения не открылся");next();}
-            else if(!actual.isEmpty()&&!actual.equals(getPackageName())&&now-started>4000){abort("Импорт остановлен: открыт другой экран");}
+            else if(!actual.isEmpty()&&!actual.equals(getPackageName())&&now-started>4000){pause("Импорт приостановлен: открыт другой экран");}
             return;
         }
         observedTarget=true;
@@ -200,7 +214,7 @@ public final class Collector extends AccessibilityService {
                 saveRange(source,p);
                 if(mag&&!first.equals(last)){activePeriod=p;rangeDone=true;started=now;lastAction=0;return;}
                 if(!mag){
-                    for(Parser.Entry e:Parser.wbPage(lines,today,known,Parser.has(lines,"История операций"))){known.put(e.id,e.day);saveHistory(source,e);}
+                    for(Parser.Entry e:Parser.wbPage(lines,today,known,Parser.has(lines,"История операций"))){if(!e.inferred)known.put(e.id,e.day);saveHistory(source,e);}
                     if(!first.equals(last)&&Parser.has(lines,"История операций")){rangeDone=true;wbVerified=true;started=now;lastAction=0;return;}
                 }
                 next();return;
@@ -268,7 +282,7 @@ public final class Collector extends AccessibilityService {
 
     private void scanMagDays(AccessibilityNodeInfo root,List<String> lines,long now){
         if(!Parser.has(lines,"Выбранный период")&&pages==0){warnings.add("Магнит: детализация не открылась");next();return;}
-        for(Parser.Entry e:Parser.magnitCompleteDays(lines,first,last))saveHistory(Store.MAG,e);
+        for(Parser.Entry e:Parser.magnitCompleteDays(lines,first,last)){Store.get(this).saveDerived(Store.MAG,e);imported.add(Store.MAG+":"+e.id);}
         String signature=String.join("\u001f",lines);
         if(signature.equals(previousPage))unchanged++;else unchanged=0;
         previousPage=signature;
@@ -394,7 +408,7 @@ public final class Collector extends AccessibilityService {
     private void saveHistory(String source,Parser.Entry e){
         LocalDate d=LocalDate.parse(e.day);
         if(d.isBefore(first)||d.isAfter(last))return;
-        Store.get(this).save(source,e);
+        if(source.equals(Store.WB))Store.get(this).saveWb(e);else Store.get(this).save(source,e);
         imported.add(source+":"+e.id);
         prefs.edit().putLong("sync_"+source,System.currentTimeMillis())
             .putString("status","Импорт • "+imported.size()+" записей • "+e.day).apply();
@@ -564,6 +578,8 @@ public final class Collector extends AccessibilityService {
         for(int i=0;i<n.getChildCount();i++)transactionRects(n.getChild(i),out,depth+1);
     }
 
-    @Override public void onInterrupt(){if(prefs!=null)abort("Служба прервана");}
-    @Override public void onDestroy(){h.removeCallbacksAndMessages(null);if(prefs!=null)prefs.unregisterOnSharedPreferenceChangeListener(listener);running=null;super.onDestroy();}
+    @Override public void onInterrupt(){if(active)pause("Android прервал импорт. Можно продолжить.");}
+    @Override public boolean onUnbind(Intent intent){if(active)pause("Служба отключена. Импорт сохранён.");return super.onUnbind(intent);}
+    @Override public void onTaskRemoved(Intent rootIntent){if(active)pause("Окно закрыто. Импорт можно продолжить.");super.onTaskRemoved(rootIntent);}
+    @Override public void onDestroy(){if(active)pause("Служба остановлена. Импорт можно продолжить.");h.removeCallbacksAndMessages(null);if(prefs!=null)prefs.unregisterOnSharedPreferenceChangeListener(listener);if(running==this)running=null;super.onDestroy();}
 }
