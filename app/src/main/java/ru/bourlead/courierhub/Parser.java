@@ -10,8 +10,9 @@ final class Parser {
     static final Pattern ID = Pattern.compile("(?:задани[ея]\\s*[№#]?\\s*)(\\d{5,})", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     static final Pattern DATE = Pattern.compile("^(\\d{1,2})\\.(\\d{1,2})(?:\\.(\\d{4}))?$");
     static final class Entry {
-        final String id, day; final long cents;
-        Entry(String id, String day, long cents){this.id=id;this.day=day;this.cents=cents;}
+        final String id, day; final long cents; final boolean inferred;
+        Entry(String id, String day, long cents){this(id,day,cents,false);}
+        Entry(String id,String day,long cents,boolean inferred){this.id=id;this.day=day;this.cents=cents;this.inferred=inferred;}
     }
     static String clean(String s){return s==null?"":s.replace('\u00a0',' ').replace('\u202f',' ').trim();}
     static Long money(String s){
@@ -143,7 +144,7 @@ final class Parser {
         for(Entry e:pending){if(!e.day.isEmpty())break;String d=known.get(e.id);if(d!=null){if(anchor!=null&&!anchor.equals(d))conflict=true;anchor=d;}}
         for(Entry e:pending){
             String d=e.day.isEmpty()?(conflict?known.get(e.id):anchor):e.day;
-            if(d!=null&&!d.isEmpty())out.add(new Entry(e.id,d,e.cents));
+            if(d!=null&&!d.isEmpty())out.add(new Entry(e.id,d,e.cents,e.day.isEmpty()));
         }
         return out;
     }
