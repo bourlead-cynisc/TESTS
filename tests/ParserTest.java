@@ -31,6 +31,10 @@ public class ParserTest {
   require(wp!=null&&wp.matches(t.withDayOfMonth(1),t));
   require(Parser.wbPeriod(Arrays.asList("Баланс","За декабрь","Начислений","2 212,33 ₽","ВЫБЕРИТЕ ДИАПАЗОН ДАТ"),t)==null);
   require(Parser.range("31 дек. — 2 янв. 2026",t)[0].equals(LocalDate.of(2025,12,31)));
+  Parser.Entry note=Parser.wbNotification("Начисление","Задание № 1147599396\n+88,70 ₽\nДата: 10.12",t);
+  require(note!=null&&note.cents==8870&&note.inferred);
+  require(Parser.wbNotification("Новый заказ","Задание № 1147599396\n+88,70 ₽\nДата: 10.12",t)==null);
+  require(Parser.wbNotification("Начисление","Задание № 1147599396\n+88,70 ₽",t)==null);
   System.out.println("Parser tests passed");
  }
  static void require(boolean b){if(!b)throw new AssertionError();}
