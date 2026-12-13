@@ -102,7 +102,7 @@ public final class Collector extends AccessibilityService {
         lastPassiveRead=now;
         List<String> l=readLines(root);
         String sig=p+"\u001f"+LocalDate.now()+"\u001f"+String.join("\u001f",l);
-        if(!sig.equals(lastPassiveScreen)){collect(root,s);lastPassiveScreen=sig;}
+        if(!sig.equals(lastPassiveScreen)){collectLines(l,s);lastPassiveScreen=sig;}
     }
     static void flatten(AccessibilityNodeInfo n,List<String> lines,int depth){
         if(n==null||depth>45||lines.size()>1400)return;
@@ -113,7 +113,9 @@ public final class Collector extends AccessibilityService {
         for(int i=0;i<n.getChildCount();i++)flatten(n.getChild(i),lines,depth+1);
     }
     private boolean collect(AccessibilityNodeInfo root,String source){
-        List<String> lines=new ArrayList<>();flatten(root,lines,0);
+        return collectLines(readLines(root),source);
+    }
+    private boolean collectLines(List<String> lines,String source){
         LocalDate today=LocalDate.now();Store db=Store.get(this);boolean ok=false;
         Parser.Period period=source.equals(Store.MAG)?Parser.magnitPeriod(lines,today):Parser.wbPeriod(lines,today);
         if(period!=null){db.savePeriod(source,period);if(source.equals(Store.MAG))for(Parser.Entry d:Parser.magnitCompleteDays(lines,period.first,period.last))db.saveDerived(source,d);if(period.first.equals(period.last)&&source.equals(Store.MAG))db.save(source,new Parser.Entry("daily:"+period.first,period.first.toString(),period.cents));ok=true;}
@@ -153,7 +155,7 @@ public final class Collector extends AccessibilityService {
     void importHistory(LocalDate a,LocalDate b){begin(true,a,b);}
     void stop(){abort("Импорт остановлен пользователем");}
     void resumeImport(){if(active)return;try{LocalDate a=LocalDate.parse(prefs.getString("pending_from","")),b=LocalDate.parse(prefs.getString("pending_to",""));begin(prefs.getBoolean("pending_history",true),a,b);}catch(RuntimeException ex){recover(ex);}}
-    private void recover(RuntimeException ex){android.util.Log.e("CourierHub","Import service error",ex);failures++;gesturePending=false;if(active){warnings.add(targets[stage]+": "+ex.getClass().getSimpleName());next();}else if(prefs!=null&&failures<=3)prefs.edit().putString("service_error",ex.getClass().getSimpleName()).apply();}
+    private void recover(RuntimeException ex){android.util.Log.e("CourierHub","Import service error",ex);failures++;gesturePending=false;if(active&&targets!=null&&stage<targets.length){warnings.add(targets[stage]+": "+ex.getClass().getSimpleName());try{next();}catch(RuntimeException nested){pause("Сбой перехода. Можно продолжить импорт.");}}else if(prefs!=null&&failures<=3)prefs.edit().putString("service_error",ex.getClass().getSimpleName()).apply();}
     private void pause(String reason){boolean wasActive=active;active=false;gesturePending=false;if(prefs!=null)prefs.edit().putString("status",reason).putBoolean("import_running",false).putBoolean("resume_pending",wasActive||prefs.getBoolean("resume_pending",false)).commit();}
     boolean busy(){return active;}
     private void begin(boolean historical,LocalDate a,LocalDate b){
@@ -179,7 +181,7 @@ public final class Collector extends AccessibilityService {
         if(stage<targets.length)previousPackage=prefs.getString("pkg_"+targets[stage],"");
         stage++;
         if(stage>=targets.length){
-            abort(history?("Импорт: "+imported.size()+" записей"+(warnings.isEmpty()?" • проход завершён":" • неполный: "+String.join("; ",warnings))):(warnings.isEmpty()?"Синхронизация завершена":"Синхронизация частичная: "+String.join("; ",warnings)));if(returnToHub)launch(getPackageName());else if(onHome()==false)performGlobalAction(GLOBAL_ACTION_HOME);
+            abort(history?("Импорт: "+imported.size()+" записей"+(warnings.isEmpty()?" • проход завершён":" • неполный: "+String.join("; ",warnings))):(warnings.isEmpty()?"Синхронизация завершена":"Синхронизация частичная: "+String.join("; ",warnings)));if(returnToHub)launch(getPackageName());else if(previousPackage.equals(pkg(getRootInActiveWindow())))performGlobalAction(GLOBAL_ACTION_HOME);
         }else nextLaunch();
     }
     private static boolean clickLabel(AccessibilityNodeInfo n,String label,int depth){
@@ -616,7 +618,7 @@ public final class Collector extends AccessibilityService {
     }
 
     @Override public void onInterrupt(){if(active){gesturePending=false; /* transient accessibility interruption: retain current stage */}}
-    @Override public boolean onUnbind(Intent intent){if(active)pause("Служба отключена. Импорт сохранён.");return super.onUnbind(intent);}
+    @Override public boolean onUnbind(Intent intent){if(active)pause("Служба отключена. Импорт сохранён.");h.removeCallbacksAndMessages(null);if(running==this)running=null;return super.onUnbind(intent);}
     @Override public void onTaskRemoved(Intent rootIntent){/* The service is managed by Android, not by the activity task. */super.onTaskRemoved(rootIntent);}
     @Override public void onDestroy(){if(active)pause("Служба остановлена. Импорт можно продолжить.");h.removeCallbacksAndMessages(null);if(prefs!=null)prefs.unregisterOnSharedPreferenceChangeListener(listener);if(running==this)running=null;super.onDestroy();}
 }
