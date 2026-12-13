@@ -249,4 +249,22 @@ final class Parser {
         // Last visible day may extend below the screen; never save it as a complete day.
         return out;
     }
+
+    // Notifications are untrusted observations: only explicitly dated, uniquely identified
+    // accruals are accepted. Offers, payouts, balances and ambiguous amounts are ignored.
+    static Entry wbNotification(String title,String message,LocalDate today){
+        String head=clean(title).toLowerCase(Locale.ROOT);
+        if(!head.equals("начисление")&&!head.equals("начисление за задание"))return null;
+        String s=clean(message);
+        Matcher id=ID.matcher(s);if(!id.find())return null;String key=id.group(1);if(id.find())return null;
+        Matcher amount=MONEY.matcher(s);if(!amount.find())return null;
+        Long v=money(amount.group());if(v==null||v<=0||amount.find())return null;
+        LocalDate day=null;
+        for(String line:s.split("[\\n;]")){
+            String x=clean(line);
+            if(x.toLowerCase(Locale.ROOT).startsWith("дата:"))x=clean(x.substring(5));else continue;
+            LocalDate d=reportDate(x,today);if(d==null||day!=null&&!day.equals(d))return null;day=d;
+        }
+        return day==null?null:new Entry(key,day.toString(),v,true);
+    }
 }
